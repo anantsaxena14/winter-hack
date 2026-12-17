@@ -26,6 +26,7 @@ Constraint-aware, optimized, explainable, and disruption-minimizing seating allo
 
 ## Documentation
 
+- [Team Requirements & Step-by-Step Run Guide](docs/TEAM_SETUP_GUIDE.md)
 - [Architecture Overview](ARCHITECTURE.md)
 - [DynamoDB Schema & Access Patterns](docs/dynamodb-design.md)
 - [API Contracts](docs/api-contracts.md)
