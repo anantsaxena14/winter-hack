@@ -1,0 +1,598 @@
+"""DynamoDB repository and S3 overflow persistence with optimistic concurrency."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import Any
+
+import boto3
+from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
+
+from backend.models.domain import (
+    AuditRecord,
+    Event,
+    Guest,
+    GuestRelationship,
+    IdempotencyRecord,
+    JobStatus,
+    OptimizationJob,
+    SeatingAssignment,
+    SeatingConstraint,
+    SeatingPlan,
+    Table,
+    utc_now,
+)
+from backend.repositories.dynamodb_keys import (
+    audit_key,
+    constraint_key,
+    decode_cursor,
+    encode_cursor,
+    event_key,
+    from_dynamodb_safe,
+    guest_key,
+    idempotency_key_pk,
+    job_key,
+    plan_key,
+    relationship_key,
+    serialize_audit,
+    serialize_assignment,
+    serialize_constraint,
+    serialize_event,
+    serialize_guest,
+    serialize_idempotency,
+    serialize_job,
+    serialize_plan,
+    serialize_relationship,
+    serialize_table,
+    table_key,
+    zero_pad_version,
+)
+from backend.services.observability import with_backoff
+
+INLINE_SNAPSHOT_MAX_BYTES = 200 * 1024
+
+
+class NotFoundError(Exception):
+    pass
+
+
+class ForbiddenError(Exception):
+    pass
+
+
+class ConflictError(Exception):
+    pass
+
+
+class ValidationError(Exception):
+    pass
+
+
+def _strip_dynamo_keys(item: dict[str, Any]) -> dict[str, Any]:
+    cleaned = from_dynamodb_safe(dict(item))
+    for k in ("PK", "SK", "GSI1PK", "GSI1SK", "entity_type", "event_id", "schema_version"):
+        cleaned.pop(k, None)
+    return cleaned
+
+
+class DynamoEventStore:
+    """Production DynamoDB + S3 overflow repository implementing access-pattern queries."""
+
+    def __init__(
+        self,
+        table_name: str | None = None,
+        bucket_name: str | None = None,
+        dynamodb_resource: Any = None,
+        s3_client: Any = None,
+    ) -> None:
+        self.table_name = table_name or os.environ["DYNAMODB_TABLE_NAME"]
+        self.bucket_name = bucket_name or os.getenv("ARTIFACTS_BUCKET_NAME", "")
+        ddb = dynamodb_resource or boto3.resource("dynamodb")
+        self.table = ddb.Table(self.table_name)
+        self.s3 = s3_client or (boto3.client("s3") if self.bucket_name else None)
+
+    def _query_all(self, **kwargs: Any) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        last_key = None
+        while True:
+            params = dict(kwargs)
+            if last_key:
+                params["ExclusiveStartKey"] = last_key
+            resp = with_backoff(lambda: self.table.query(**params))
+            items.extend(resp.get("Items", []))
+            last_key = resp.get("LastEvaluatedKey")
+            if not last_key:
+                break
+        return items
+
+    def _query_page(self, limit: int = 100, cursor: str | None = None, **kwargs: Any) -> tuple[list[dict[str, Any]], str | None]:
+        params = dict(kwargs)
+        params["Limit"] = max(1, min(limit, 500))
+        start_key = decode_cursor(cursor)
+        if start_key:
+            params["ExclusiveStartKey"] = start_key
+        resp = with_backoff(lambda: self.table.query(**params))
+        return resp.get("Items", []), encode_cursor(resp.get("LastEvaluatedKey"))
+
+    # --- Event ---
+
+    def create_event(self, event: Event) -> Event:
+        item = serialize_event(event)
+        try:
+            with_backoff(
+                lambda: self.table.put_item(
+                    Item=item,
+                    ConditionExpression="attribute_not_exists(PK)",
+                )
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise ConflictError(f"Event '{event.event_id}' already exists.") from exc
+            raise
+        return event
+
+    def get_event(self, event_id: str, organizer_id: str | None = None) -> Event:
+        resp = with_backoff(lambda: self.table.get_item(Key=event_key(event_id)))
+        item = resp.get("Item")
+        if not item:
+            raise NotFoundError(f"Event '{event_id}' was not found.")
+        data = from_dynamodb_safe(item)
+        ev = Event.model_validate(data)
+        if organizer_id is not None and ev.organizer_id != organizer_id:
+            raise ForbiddenError("You do not have permission to access this event.")
+        return ev
+
+    def list_events_by_organizer(self, organizer_id: str, limit: int = 50) -> list[Event]:
+        items, _ = self._query_page(
+            limit=limit,
+            IndexName="GSI1",
+            KeyConditionExpression=Key("GSI1PK").eq(f"ORG#{organizer_id}") & Key("GSI1SK").begins_with("EVENT#"),
+            ScanIndexForward=False,
+        )
+        return [Event.model_validate(from_dynamodb_safe(it)) for it in items]
+
+    def bump_event_version(self, event_id: str, expected_version: int, updates: dict[str, Any] | None = None) -> Event:
+        now_str = utc_now().isoformat()
+        expr_parts = ["event_version = event_version + :one", "updated_at = :now"]
+        attr_names: dict[str, str] = {}
+        attr_values: dict[str, Any] = {
+            ":expected": expected_version,
+            ":one": 1,
+            ":now": now_str,
+        }
+        if updates:
+            for idx, (k, v) in enumerate(updates.items()):
+                placeholder = f"#f{idx}"
+                val_key = f":v{idx}"
+                attr_names[placeholder] = k
+                attr_values[val_key] = v
+                expr_parts.append(f"{placeholder} = {val_key}")
+
+        # Update GSI1SK as well to reflect latest updated_at
+        expr_parts.append("GSI1SK = :gsi1sk")
+        attr_values[":gsi1sk"] = f"EVENT#{now_str}#{event_id}"
+
+        try:
+            kwargs: dict[str, Any] = {
+                "Key": event_key(event_id),
+                "UpdateExpression": "SET " + ", ".join(expr_parts),
+                "ConditionExpression": "event_version = :expected",
+                "ExpressionAttributeValues": attr_values,
+                "ReturnValues": "ALL_NEW",
+            }
+            if attr_names:
+                kwargs["ExpressionAttributeNames"] = attr_names
+            resp = with_backoff(lambda: self.table.update_item(**kwargs))
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise ConflictError("Event was modified concurrently; refresh and retry.") from exc
+            raise
+        return Event.model_validate(from_dynamodb_safe(resp["Attributes"]))
+
+    # --- Guests ---
+
+    def list_guests(self, event_id: str, limit: int = 500, cursor: str | None = None) -> tuple[list[Guest], str | None]:
+        items, next_cursor = self._query_page(
+            limit=limit,
+            cursor=cursor,
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("GUEST#"),
+        )
+        return [Guest.model_validate(_strip_dynamo_keys(it)) for it in items], next_cursor
+
+    def list_all_guests(self, event_id: str) -> list[Guest]:
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("GUEST#")
+        )
+        return [Guest.model_validate(_strip_dynamo_keys(it)) for it in items]
+
+    def put_guest(self, event_id: str, guest: Guest) -> Guest:
+        with_backoff(lambda: self.table.put_item(Item=serialize_guest(event_id, guest)))
+        return guest
+
+    def batch_put_guests(self, event_id: str, guests: list[Guest]) -> None:
+        with self.table.batch_writer(overwrite_by_pkeys=["PK", "SK"]) as batch:
+            for g in guests:
+                batch.put_item(Item=serialize_guest(event_id, g))
+
+    def delete_guest(self, event_id: str, guest_id: str) -> None:
+        with_backoff(lambda: self.table.delete_item(Key=guest_key(event_id, guest_id)))
+
+    # --- Relationships ---
+
+    def list_relationships(self, event_id: str) -> list[GuestRelationship]:
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("REL#")
+        )
+        return [GuestRelationship.model_validate(_strip_dynamo_keys(it)) for it in items]
+
+    def put_relationship(self, event_id: str, rel: GuestRelationship) -> GuestRelationship:
+        with_backoff(lambda: self.table.put_item(Item=serialize_relationship(event_id, rel)))
+        return rel
+
+    def delete_relationship(self, event_id: str, rel_id: str) -> None:
+        with_backoff(lambda: self.table.delete_item(Key=relationship_key(event_id, rel_id)))
+
+    # --- Tables ---
+
+    def list_tables(self, event_id: str) -> list[Table]:
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("TABLE#")
+        )
+        return [Table.model_validate(_strip_dynamo_keys(it)) for it in items]
+
+    def put_table(self, event_id: str, table: Table) -> Table:
+        with_backoff(lambda: self.table.put_item(Item=serialize_table(event_id, table)))
+        return table
+
+    def delete_table(self, event_id: str, table_id: str) -> None:
+        with_backoff(lambda: self.table.delete_item(Key=table_key(event_id, table_id)))
+
+    # --- Constraints ---
+
+    def list_constraints(self, event_id: str) -> list[SeatingConstraint]:
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("CONSTRAINT#")
+        )
+        return [SeatingConstraint.model_validate(_strip_dynamo_keys(it)) for it in items]
+
+    def put_constraint(self, event_id: str, constraint: SeatingConstraint) -> SeatingConstraint:
+        with_backoff(lambda: self.table.put_item(Item=serialize_constraint(event_id, constraint)))
+        return constraint
+
+    def delete_constraint(self, event_id: str, constraint_id: str) -> None:
+        with_backoff(lambda: self.table.delete_item(Key=constraint_key(event_id, constraint_id)))
+
+    # --- Snapshots (DynamoDB inline or S3 overflow) ---
+
+    def save_snapshot(self, event_id: str, job_id: str, kind: str, payload: dict[str, Any]) -> str:
+        raw = json.dumps(payload, separators=(",", ":"), default=str)
+        if len(raw.encode("utf-8")) > INLINE_SNAPSHOT_MAX_BYTES and self.s3 and self.bucket_name:
+            key = f"snapshots/{event_id}/{job_id}/{kind}.json"
+            self.s3.put_object(
+                Bucket=self.bucket_name,
+                Key=key,
+                Body=raw.encode("utf-8"),
+                ContentType="application/json",
+            )
+            return f"s3://{self.bucket_name}/{key}"
+        item = {
+            "PK": f"EVENT#{event_id}",
+            "SK": f"SNAP#{job_id}#{kind}",
+            "payload_json": raw,
+            "expires_at": int(time.time()) + 7 * 86400,
+        }
+        with_backoff(lambda: self.table.put_item(Item=item))
+        return f"ddb://EVENT#{event_id}/SNAP#{job_id}#{kind}"
+
+    def load_snapshot(self, ref: str) -> dict[str, Any]:
+        if ref.startswith("s3://"):
+            if not self.s3:
+                raise RuntimeError("S3 client is not configured to read S3 snapshot.")
+            without_scheme = ref[len("s3://") :]
+            bucket, key = without_scheme.split("/", 1)
+            obj = self.s3.get_object(Bucket=bucket, Key=key)
+            return json.loads(obj["Body"].read().decode("utf-8"))
+        if ref.startswith("ddb://"):
+            without_scheme = ref[len("ddb://") :]
+            pk, sk = without_scheme.split("/", 1)
+            resp = with_backoff(lambda: self.table.get_item(Key={"PK": pk, "SK": sk}))
+            item = resp.get("Item")
+            if not item:
+                raise NotFoundError(f"Snapshot '{ref}' not found.")
+            return json.loads(item["payload_json"])
+        raise ValueError(f"Unsupported snapshot reference: {ref}")
+
+    # --- Idempotency & Jobs ---
+
+    def claim_idempotency_key(self, organizer_id: str, idempotency_key: str, job_id: str) -> str:
+        rec = IdempotencyRecord(
+            organizer_id=organizer_id,
+            idempotency_key=idempotency_key,
+            job_id=job_id,
+            expires_at=int(time.time()) + 86400,
+        )
+        try:
+            with_backoff(
+                lambda: self.table.put_item(
+                    Item=serialize_idempotency(rec),
+                    ConditionExpression="attribute_not_exists(PK)",
+                )
+            )
+            return job_id
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                resp = with_backoff(
+                    lambda: self.table.get_item(Key=idempotency_key_pk(organizer_id, idempotency_key))
+                )
+                existing = resp.get("Item")
+                if existing:
+                    return str(existing["job_id"])
+            raise
+
+    def put_job(self, job: OptimizationJob) -> OptimizationJob:
+        with_backoff(lambda: self.table.put_item(Item=serialize_job(job)))
+        return job
+
+    def get_job(self, job_id: str, organizer_id: str | None = None) -> OptimizationJob:
+        items = self._query_all(
+            IndexName="GSI1",
+            KeyConditionExpression=Key("GSI1PK").eq(f"JOB#{job_id}") & Key("GSI1SK").eq("META"),
+        )
+        if not items:
+            raise NotFoundError(f"Optimization job '{job_id}' was not found.")
+        job = OptimizationJob.model_validate(from_dynamodb_safe(items[0]))
+        if organizer_id is not None and job.organizer_id != organizer_id:
+            raise ForbiddenError("You do not have permission to access this job.")
+        return job
+
+    def update_job(
+        self,
+        job: OptimizationJob,
+        status: JobStatus,
+        stage_message: str,
+        resulting_plan_version: int | None = None,
+        error_message: str | None = None,
+        diagnostics: list[str] | None = None,
+    ) -> OptimizationJob:
+        job.status = status
+        job.stage_message = stage_message
+        job.updated_at = utc_now()
+        if resulting_plan_version is not None:
+            job.resulting_plan_version = resulting_plan_version
+        if error_message is not None:
+            job.error_message = error_message
+        if diagnostics is not None:
+            job.diagnostics = diagnostics
+        with_backoff(lambda: self.table.put_item(Item=serialize_job(job)))
+        return job
+
+    # --- Plans, Assignments, Audit ---
+
+    def next_plan_version(self, event_id: str) -> int:
+        plans = self.list_plans(event_id, limit=1)
+        return (plans[0].plan_version + 1) if plans else 1
+
+    def put_plan(self, event_id: str, plan: SeatingPlan) -> SeatingPlan:
+        with_backoff(lambda: self.table.put_item(Item=serialize_plan(event_id, plan)))
+        with self.table.batch_writer(overwrite_by_pkeys=["PK", "SK"]) as batch:
+            for gid, tid in plan.assignments.items():
+                batch.put_item(
+                    Item=serialize_assignment(
+                        event_id,
+                        SeatingAssignment(plan_version=plan.plan_version, guest_id=gid, table_id=tid),
+                    )
+                )
+            for gid, reason in plan.unassigned_guests.items():
+                batch.put_item(
+                    Item=serialize_assignment(
+                        event_id,
+                        SeatingAssignment(
+                            plan_version=plan.plan_version,
+                            guest_id=gid,
+                            table_id=None,
+                            unassigned_reason=reason,
+                        ),
+                    )
+                )
+        return plan
+
+    def list_plans(self, event_id: str, limit: int = 20) -> list[SeatingPlan]:
+        items, _ = self._query_page(
+            limit=limit,
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("PLAN#"),
+            ScanIndexForward=False,
+        )
+        return [SeatingPlan.model_validate(_strip_dynamo_keys(it)) for it in items]
+
+    def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
+        resp = with_backoff(lambda: self.table.get_item(Key=plan_key(event_id, plan_version)))
+        item = resp.get("Item")
+        if not item:
+            raise NotFoundError(f"Plan version {plan_version} not found for event '{event_id}'.")
+        return SeatingPlan.model_validate(_strip_dynamo_keys(item))
+
+    def put_audit(self, audit: AuditRecord) -> AuditRecord:
+        with_backoff(lambda: self.table.put_item(Item=serialize_audit(audit)))
+        return audit
+
+
+class InMemoryEventStore:
+    """In-memory store implementing identical semantics for deterministic local & integration tests."""
+
+    def __init__(self) -> None:
+        self.events: dict[str, Event] = {}
+        self.guests: dict[str, dict[str, Guest]] = {}
+        self.relationships: dict[str, dict[str, GuestRelationship]] = {}
+        self.tables: dict[str, dict[str, Table]] = {}
+        self.constraints: dict[str, dict[str, SeatingConstraint]] = {}
+        self.jobs: dict[str, OptimizationJob] = {}
+        self.idempotency: dict[tuple[str, str], str] = {}
+        self.snapshots: dict[str, dict[str, Any]] = {}
+        self.plans: dict[str, dict[int, SeatingPlan]] = {}
+        self.audits: dict[str, list[AuditRecord]] = {}
+
+    def create_event(self, event: Event) -> Event:
+        if event.event_id in self.events:
+            raise ConflictError(f"Event '{event.event_id}' already exists.")
+        self.events[event.event_id] = event.model_copy(deep=True)
+        return event
+
+    def get_event(self, event_id: str, organizer_id: str | None = None) -> Event:
+        ev = self.events.get(event_id)
+        if not ev:
+            raise NotFoundError(f"Event '{event_id}' was not found.")
+        if organizer_id is not None and ev.organizer_id != organizer_id:
+            raise ForbiddenError("You do not have permission to access this event.")
+        return ev.model_copy(deep=True)
+
+    def list_events_by_organizer(self, organizer_id: str, limit: int = 50) -> list[Event]:
+        evs = [e.model_copy(deep=True) for e in self.events.values() if e.organizer_id == organizer_id]
+        evs.sort(key=lambda e: e.updated_at, reverse=True)
+        return evs[:limit]
+
+    def bump_event_version(self, event_id: str, expected_version: int, updates: dict[str, Any] | None = None) -> Event:
+        ev = self.events.get(event_id)
+        if not ev:
+            raise NotFoundError(f"Event '{event_id}' was not found.")
+        if ev.event_version != expected_version:
+            raise ConflictError("Event was modified concurrently; refresh and retry.")
+        data = ev.model_dump()
+        if updates:
+            data.update(updates)
+        data["event_version"] = expected_version + 1
+        data["updated_at"] = utc_now()
+        updated = Event.model_validate(data)
+        self.events[event_id] = updated
+        return updated.model_copy(deep=True)
+
+    def list_guests(self, event_id: str, limit: int = 500, cursor: str | None = None) -> tuple[list[Guest], str | None]:
+        all_g = self.list_all_guests(event_id)
+        offset = int(decode_cursor(cursor)["offset"]) if cursor else 0
+        chunk = all_g[offset : offset + limit]
+        next_cur = encode_cursor({"offset": offset + limit}) if offset + limit < len(all_g) else None
+        return chunk, next_cur
+
+    def list_all_guests(self, event_id: str) -> list[Guest]:
+        gmap = self.guests.get(event_id, {})
+        return [gmap[k].model_copy(deep=True) for k in sorted(gmap.keys())]
+
+    def put_guest(self, event_id: str, guest: Guest) -> Guest:
+        self.guests.setdefault(event_id, {})[guest.guest_id] = guest.model_copy(deep=True)
+        return guest
+
+    def batch_put_guests(self, event_id: str, guests: list[Guest]) -> None:
+        bucket = self.guests.setdefault(event_id, {})
+        for g in guests:
+            bucket[g.guest_id] = g.model_copy(deep=True)
+
+    def delete_guest(self, event_id: str, guest_id: str) -> None:
+        self.guests.get(event_id, {}).pop(guest_id, None)
+
+    def list_relationships(self, event_id: str) -> list[GuestRelationship]:
+        rmap = self.relationships.get(event_id, {})
+        return [rmap[k].model_copy(deep=True) for k in sorted(rmap.keys())]
+
+    def put_relationship(self, event_id: str, rel: GuestRelationship) -> GuestRelationship:
+        self.relationships.setdefault(event_id, {})[rel.rel_id] = rel.model_copy(deep=True)
+        return rel
+
+    def delete_relationship(self, event_id: str, rel_id: str) -> None:
+        self.relationships.get(event_id, {}).pop(rel_id, None)
+
+    def list_tables(self, event_id: str) -> list[Table]:
+        tmap = self.tables.get(event_id, {})
+        return [tmap[k].model_copy(deep=True) for k in sorted(tmap.keys())]
+
+    def put_table(self, event_id: str, table: Table) -> Table:
+        self.tables.setdefault(event_id, {})[table.table_id] = table.model_copy(deep=True)
+        return table
+
+    def delete_table(self, event_id: str, table_id: str) -> None:
+        self.tables.get(event_id, {}).pop(table_id, None)
+
+    def list_constraints(self, event_id: str) -> list[SeatingConstraint]:
+        cmap = self.constraints.get(event_id, {})
+        return [cmap[k].model_copy(deep=True) for k in sorted(cmap.keys())]
+
+    def put_constraint(self, event_id: str, constraint: SeatingConstraint) -> SeatingConstraint:
+        self.constraints.setdefault(event_id, {})[constraint.constraint_id] = constraint.model_copy(deep=True)
+        return constraint
+
+    def delete_constraint(self, event_id: str, constraint_id: str) -> None:
+        self.constraints.get(event_id, {}).pop(constraint_id, None)
+
+    def save_snapshot(self, event_id: str, job_id: str, kind: str, payload: dict[str, Any]) -> str:
+        ref = f"mem://{event_id}/{job_id}/{kind}"
+        self.snapshots[ref] = json.loads(json.dumps(payload, default=str))
+        return ref
+
+    def load_snapshot(self, ref: str) -> dict[str, Any]:
+        if ref not in self.snapshots:
+            raise NotFoundError(f"Snapshot '{ref}' not found.")
+        return self.snapshots[ref]
+
+    def claim_idempotency_key(self, organizer_id: str, idempotency_key: str, job_id: str) -> str:
+        k = (organizer_id, idempotency_key)
+        if k in self.idempotency:
+            return self.idempotency[k]
+        self.idempotency[k] = job_id
+        return job_id
+
+    def put_job(self, job: OptimizationJob) -> OptimizationJob:
+        self.jobs[job.job_id] = job.model_copy(deep=True)
+        return job
+
+    def get_job(self, job_id: str, organizer_id: str | None = None) -> OptimizationJob:
+        job = self.jobs.get(job_id)
+        if not job:
+            raise NotFoundError(f"Optimization job '{job_id}' was not found.")
+        if organizer_id is not None and job.organizer_id != organizer_id:
+            raise ForbiddenError("You do not have permission to access this job.")
+        return job.model_copy(deep=True)
+
+    def update_job(
+        self,
+        job: OptimizationJob,
+        status: JobStatus,
+        stage_message: str,
+        resulting_plan_version: int | None = None,
+        error_message: str | None = None,
+        diagnostics: list[str] | None = None,
+    ) -> OptimizationJob:
+        job.status = status
+        job.stage_message = stage_message
+        job.updated_at = utc_now()
+        if resulting_plan_version is not None:
+            job.resulting_plan_version = resulting_plan_version
+        if error_message is not None:
+            job.error_message = error_message
+        if diagnostics is not None:
+            job.diagnostics = diagnostics
+        self.jobs[job.job_id] = job.model_copy(deep=True)
+        return job
+
+    def next_plan_version(self, event_id: str) -> int:
+        versions = self.plans.get(event_id, {}).keys()
+        return (max(versions) + 1) if versions else 1
+
+    def put_plan(self, event_id: str, plan: SeatingPlan) -> SeatingPlan:
+        self.plans.setdefault(event_id, {})[plan.plan_version] = plan.model_copy(deep=True)
+        return plan
+
+    def list_plans(self, event_id: str, limit: int = 20) -> list[SeatingPlan]:
+        pmap = self.plans.get(event_id, {})
+        plans = [pmap[v].model_copy(deep=True) for v in sorted(pmap.keys(), reverse=True)]
+        return plans[:limit]
+
+    def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
+        plan = self.plans.get(event_id, {}).get(plan_version)
+        if not plan:
+            raise NotFoundError(f"Plan version {plan_version} not found for event '{event_id}'.")
+        return plan.model_copy(deep=True)
+
+    def put_audit(self, audit: AuditRecord) -> AuditRecord:
+        self.audits.setdefault(audit.event_id, []).append(audit.model_copy(deep=True))
+        return audit

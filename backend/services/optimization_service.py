@@ -1,0 +1,341 @@
+"""Asynchronous optimization workflow orchestration and plan lifecycle management."""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from typing import Any, Callable
+
+import boto3
+
+from backend.models.domain import (
+    AuditRecord,
+    JobStatus,
+    OptimizationJob,
+    PlanMode,
+    SeatingPlan,
+    SolverStatus,
+    utc_now,
+)
+from backend.repositories.dynamodb_repo import (
+    DynamoEventStore,
+    InMemoryEventStore,
+    NotFoundError,
+    ValidationError,
+)
+from backend.services.observability import log_event
+from backend.validators.input_validator import validate_problem_input
+from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
+from solver.diagnostics.verifier import compute_disruption_metrics, verify_solution
+from solver.engine import SolveOptions, solve_seating
+from solver.models import SolverProblem
+
+StoreType = DynamoEventStore | InMemoryEventStore
+WorkflowStarter = Callable[[str, dict[str, Any]], str]
+
+
+def default_sfn_starter(state_machine_arn: str, payload: dict[str, Any]) -> str:
+    client = boto3.client("stepfunctions")
+    resp = client.start_execution(
+        stateMachineArn=state_machine_arn,
+        name=f"job-{payload['job_id']}",
+        input=json.dumps(payload),
+    )
+    return str(resp["executionArn"])
+
+
+class OptimizationService:
+    def __init__(
+        self,
+        store: StoreType,
+        workflow_starter: WorkflowStarter | None = None,
+        state_machine_arn: str | None = None,
+    ) -> None:
+        self.store = store
+        self.state_machine_arn = state_machine_arn or os.getenv("STATE_MACHINE_ARN", "")
+        self.workflow_starter = workflow_starter or default_sfn_starter
+
+    def start_optimization(
+        self,
+        event_id: str,
+        organizer_id: str,
+        idempotency_key: str,
+        mode: PlanMode = PlanMode.INITIAL,
+        allow_partial: bool = False,
+        time_limit_seconds: float = 15.0,
+    ) -> tuple[OptimizationJob, bool]:
+        """Snapshot event state, enforce idempotency, and launch Step Functions workflow."""
+        if not idempotency_key or not idempotency_key.strip():
+            raise ValidationError("Idempotency-Key header is required.")
+
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        candidate_job_id = f"job-{uuid.uuid4().hex[:12]}"
+        claimed_job_id = self.store.claim_idempotency_key(
+            organizer_id, idempotency_key.strip(), candidate_job_id
+        )
+        if claimed_job_id != candidate_job_id:
+            existing_job = self.store.get_job(claimed_job_id, organizer_id=organizer_id)
+            log_event("info", "optimization_idempotent_replay", event_id=event_id, job_id=existing_job.job_id)
+            return existing_job, True
+
+        guests = self.store.list_all_guests(event_id)
+        tables = self.store.list_tables(event_id)
+        relationships = self.store.list_relationships(event_id)
+        constraints = self.store.list_constraints(event_id)
+
+        previous_assignments: dict[str, str] = {}
+        if ev.accepted_plan_version is not None:
+            try:
+                prev_plan = self.store.get_plan(event_id, ev.accepted_plan_version)
+                previous_assignments = dict(prev_plan.assignments)
+            except NotFoundError:
+                previous_assignments = {}
+
+        problem = SolverProblem(
+            event_id=ev.event_id,
+            event_version=ev.event_version,
+            guests=guests,
+            tables=tables,
+            relationships=relationships,
+            constraints=constraints,
+            weights=ev.weights,
+            previous_assignments=previous_assignments,
+            allow_partial=allow_partial,
+            time_limit_seconds=min(max(float(time_limit_seconds), 1.0), 45.0),
+        )
+
+        snapshot_ref = self.store.save_snapshot(
+            event_id,
+            candidate_job_id,
+            "input",
+            problem.model_dump(mode="json"),
+        )
+
+        job = OptimizationJob(
+            job_id=candidate_job_id,
+            event_id=event_id,
+            organizer_id=organizer_id,
+            snapshot_event_version=ev.event_version,
+            mode=mode,
+            status=JobStatus.QUEUED,
+            stage_message="Queued optimization snapshot",
+            input_snapshot_ref=snapshot_ref,
+        )
+        self.store.put_job(job)
+
+        sfn_payload = {
+            "event_id": event_id,
+            "job_id": candidate_job_id,
+            "snapshot_ref": snapshot_ref,
+            "mode": mode.value,
+        }
+        if self.state_machine_arn:
+            exec_arn = self.workflow_starter(self.state_machine_arn, sfn_payload)
+            job.execution_arn = exec_arn
+            self.store.put_job(job)
+
+        log_event(
+            "info",
+            "optimization_started",
+            event_id=event_id,
+            job_id=job.job_id,
+            snapshot_event_version=ev.event_version,
+        )
+        return job, False
+
+    def step_validate_and_precheck(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Step Functions Task 1: Validate input snapshot and run preliminary feasibility."""
+        event_id = payload["event_id"]
+        job_id = payload["job_id"]
+        snapshot_ref = payload["snapshot_ref"]
+
+        job = self.store.get_job(job_id)
+        self.store.update_job(job, JobStatus.VALIDATING, "Validating event snapshot and relationships")
+
+        raw_prob = self.store.load_snapshot(snapshot_ref)
+        problem = SolverProblem.model_validate(raw_prob)
+
+        val_report = validate_problem_input(problem)
+        if not val_report.is_valid:
+            self.store.update_job(
+                job,
+                JobStatus.FAILED,
+                "Input validation failed",
+                error_message="; ".join(val_report.errors),
+                diagnostics=val_report.errors,
+            )
+            return {**payload, "proceed": False, "outcome": "FAILED"}
+
+        self.store.update_job(job, JobStatus.PRECHECK, "Running preliminary capacity & constraint checks")
+        feasibility = run_preliminary_feasibility_checks(problem)
+        if not feasibility.is_feasible:
+            next_ver = self.store.next_plan_version(event_id)
+            infeasible_plan = SeatingPlan(
+                plan_version=next_ver,
+                base_event_version=job.snapshot_event_version,
+                mode=PlanMode(payload.get("mode", PlanMode.INITIAL.value)),
+                status="INFEASIBLE",
+                solver_status=SolverStatus.INFEASIBLE,
+                diagnostics=feasibility.reasons,
+                suggested_resolutions=feasibility.suggestions,
+            )
+            self.store.put_plan(event_id, infeasible_plan)
+            self.store.update_job(
+                job,
+                JobStatus.INFEASIBLE,
+                "Preliminary feasibility checks found conflicts",
+                resulting_plan_version=next_ver,
+                diagnostics=feasibility.reasons,
+            )
+            return {**payload, "proceed": False, "outcome": "INFEASIBLE", "plan_version": next_ver}
+
+        return {**payload, "proceed": True}
+
+    def step_run_solver(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Step Functions Task 2: Execute CP-SAT solver and store candidate result snapshot."""
+        event_id = payload["event_id"]
+        job_id = payload["job_id"]
+        snapshot_ref = payload["snapshot_ref"]
+        mode = PlanMode(payload.get("mode", PlanMode.INITIAL.value))
+
+        job = self.store.get_job(job_id)
+        self.store.update_job(job, JobStatus.SOLVING, "Running OR-Tools CP-SAT optimization engine")
+
+        raw_prob = self.store.load_snapshot(snapshot_ref)
+        problem = SolverProblem.model_validate(raw_prob)
+
+        plan = solve_seating(problem, SolveOptions(plan_version=1, mode=mode))
+        result_ref = self.store.save_snapshot(
+            event_id,
+            job_id,
+            "result",
+            plan.model_dump(mode="json"),
+        )
+        log_event(
+            "info",
+            "optimization_solver_finished",
+            event_id=event_id,
+            job_id=job_id,
+            solver_status=plan.solver_status.value,
+            execution_ms=plan.execution_ms,
+        )
+        return {**payload, "result_ref": result_ref}
+
+    def step_verify_and_persist(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Step Functions Task 3: Independently verify result, guard stale versions, and persist."""
+        event_id = payload["event_id"]
+        job_id = payload["job_id"]
+        snapshot_ref = payload["snapshot_ref"]
+        result_ref = payload["result_ref"]
+
+        job = self.store.get_job(job_id)
+        self.store.update_job(job, JobStatus.VERIFYING, "Verifying hard constraints and checking event freshness")
+
+        current_event = self.store.get_event(event_id)
+        if current_event.event_version != job.snapshot_event_version:
+            self.store.update_job(
+                job,
+                JobStatus.STALE,
+                "Event changed while optimization was running; result discarded as stale",
+                error_message=(
+                    f"Snapshot version {job.snapshot_event_version} is stale "
+                    f"(current event_version is {current_event.event_version})."
+                ),
+            )
+            log_event("warning", "optimization_stale_discarded", event_id=event_id, job_id=job_id)
+            return {**payload, "outcome": "STALE"}
+
+        problem = SolverProblem.model_validate(self.store.load_snapshot(snapshot_ref))
+        plan = SeatingPlan.model_validate(self.store.load_snapshot(result_ref))
+
+        if plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE):
+            ver = verify_solution(problem, plan.assignments, allow_partial=problem.allow_partial)
+            if not ver.is_valid:
+                self.store.update_job(
+                    job,
+                    JobStatus.FAILED,
+                    "Post-solve verification rejected candidate solution",
+                    error_message="; ".join(ver.violations),
+                    diagnostics=ver.violations,
+                )
+                return {**payload, "outcome": "FAILED"}
+            plan.mandatory_violations = 0
+            plan.satisfaction_score = ver.satisfaction_score
+            plan.disruption_metrics = compute_disruption_metrics(
+                problem.previous_assignments, plan.assignments
+            )
+            plan.status = "CANDIDATE"
+        elif plan.solver_status == SolverStatus.INFEASIBLE:
+            plan.status = "INFEASIBLE"
+        else:
+            plan.status = plan.solver_status.value
+
+        plan.plan_version = self.store.next_plan_version(event_id)
+        plan.base_event_version = job.snapshot_event_version
+        self.store.put_plan(event_id, plan)
+
+        final_job_status = (
+            JobStatus.SUCCEEDED
+            if plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)
+            else (
+                JobStatus.INFEASIBLE
+                if plan.solver_status == SolverStatus.INFEASIBLE
+                else JobStatus.FAILED
+            )
+        )
+        self.store.update_job(
+            job,
+            final_job_status,
+            f"Completed with solver status {plan.solver_status.value}",
+            resulting_plan_version=plan.plan_version,
+            diagnostics=plan.diagnostics,
+        )
+        return {**payload, "outcome": final_job_status.value, "plan_version": plan.plan_version}
+
+    def step_mark_failed(self, payload: dict[str, Any]) -> dict[str, Any]:
+        job_id = payload["job_id"]
+        job = self.store.get_job(job_id)
+        err = payload.get("error", "Unhandled optimization workflow error")
+        self.store.update_job(job, JobStatus.FAILED, "Optimization workflow failed", error_message=str(err))
+        return {**payload, "outcome": "FAILED"}
+
+    def accept_plan(self, event_id: str, organizer_id: str, plan_version: int) -> tuple[Event, SeatingPlan]:
+        """Promote a candidate or historical plan version to be the accepted plan."""
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        plan = self.store.get_plan(event_id, plan_version)
+        if plan.solver_status not in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE):
+            raise ValidationError(f"Cannot accept plan with status '{plan.solver_status.value}'.")
+        if plan.mandatory_violations > 0:
+            raise ValidationError("Cannot accept a plan with mandatory constraint violations.")
+
+        updated_ev = self.store.bump_event_version(
+            event_id,
+            ev.event_version,
+            {"accepted_plan_version": plan_version},
+        )
+        plan.status = "ACCEPTED"
+        self.store.put_plan(event_id, plan)
+
+        # Sync guests' assigned_table_id with accepted plan
+        guests = self.store.list_all_guests(event_id)
+        for g in guests:
+            new_tid = plan.assignments.get(g.guest_id)
+            if g.assigned_table_id != new_tid:
+                g.assigned_table_id = new_tid
+                if not new_tid:
+                    g.is_locked = False
+                self.store.put_guest(event_id, g)
+
+        self.store.put_audit(
+            AuditRecord(
+                audit_id=f"AUD-{uuid.uuid4().hex[:12]}",
+                event_id=event_id,
+                actor_id=organizer_id,
+                action="ACCEPT_PLAN",
+                summary=f"Accepted seating plan v{plan_version}",
+                event_version_before=ev.event_version,
+                event_version_after=updated_ev.event_version,
+            )
+        )
+        return updated_ev, plan

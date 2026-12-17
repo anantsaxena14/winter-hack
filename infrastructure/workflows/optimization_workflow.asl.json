@@ -1,0 +1,122 @@
+{
+  "Comment": "Shaadi Seating Solver async optimization pipeline",
+  "StartAt": "ValidateAndPrecheck",
+  "States": {
+    "ValidateAndPrecheck": {
+      "Type": "Task",
+      "Resource": "${PrecheckFunctionArn}",
+      "Parameters": {
+        "task": "validate_precheck",
+        "event_id.$": "$.event_id",
+        "job_id.$": "$.job_id",
+        "snapshot_ref.$": "$.snapshot_ref",
+        "mode.$": "$.mode"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error_info",
+          "Next": "MarkJobFailed"
+        }
+      ],
+      "Next": "CheckPrecheckOutcome"
+    },
+    "CheckPrecheckOutcome": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.proceed",
+          "BooleanEquals": true,
+          "Next": "RunSolver"
+        }
+      ],
+      "Default": "FinishedEarly"
+    },
+    "RunSolver": {
+      "Type": "Task",
+      "Resource": "${SolverFunctionArn}",
+      "TimeoutSeconds": 55,
+      "Parameters": {
+        "task": "solve",
+        "event_id.$": "$.event_id",
+        "job_id.$": "$.job_id",
+        "snapshot_ref.$": "$.snapshot_ref",
+        "mode.$": "$.mode"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error_info",
+          "Next": "MarkJobFailed"
+        }
+      ],
+      "Next": "VerifyAndPersist"
+    },
+    "VerifyAndPersist": {
+      "Type": "Task",
+      "Resource": "${PersistFunctionArn}",
+      "Parameters": {
+        "task": "verify_persist",
+        "event_id.$": "$.event_id",
+        "job_id.$": "$.job_id",
+        "snapshot_ref.$": "$.snapshot_ref",
+        "result_ref.$": "$.result_ref",
+        "mode.$": "$.mode"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error_info",
+          "Next": "MarkJobFailed"
+        }
+      ],
+      "Next": "Completed"
+    },
+    "MarkJobFailed": {
+      "Type": "Task",
+      "Resource": "${PersistFunctionArn}",
+      "Parameters": {
+        "task": "mark_failed",
+        "event_id.$": "$.event_id",
+        "job_id.$": "$.job_id",
+        "error.$": "$.error_info"
+      },
+      "Next": "FailedState"
+    },
+    "FinishedEarly": {
+      "Type": "Succeed"
+    },
+    "Completed": {
+      "Type": "Succeed"
+    },
+    "FailedState": {
+      "Type": "Fail",
+      "Error": "OptimizationWorkflowFailed",
+      "Cause": "Optimization job failed or timed out."
+    }
+  }
+}

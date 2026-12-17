@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Shaadi Seating Solver — Serverless Infrastructure Skeleton (Populated in Phase 6).
+  Shaadi Seating Solver — Serverless API, DynamoDB, Cognito, and Step Functions CP-SAT Pipeline.
 
 Parameters:
   Environment:
@@ -10,7 +10,311 @@ Parameters:
     AllowedValues:
       - dev
       - prod
+  AllowedOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Restricted CORS origin (set to Amplify domain in production).
 
-# Resources (DynamoDB, Cognito, HTTP API, Lambdas, Step Functions, CloudWatch)
-# will be authored in Phase 6 — AWS Backend and Orchestration.
-Resources: {}
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - x86_64
+    Tracing: Active
+    Tags:
+      project: shaadi-seating-solver
+      environment: !Ref Environment
+      team: iv-bits
+    Environment:
+      Variables:
+        DYNAMODB_TABLE_NAME: !Ref ShaadiSeatingTable
+        ARTIFACTS_BUCKET_NAME: !Ref ArtifactsBucket
+        ALLOWED_ORIGINS: !Ref AllowedOrigin
+        LOG_LEVEL: INFO
+
+Resources:
+  # --- Storage & Overflow Artifacts ---
+  ShaadiSeatingTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "shaadi-seating-${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: project
+          Value: shaadi-seating-solver
+        - Key: environment
+          Value: !Ref Environment
+
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "shaadi-seating-artifacts-${Environment}-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireSnapshotsAfter7Days
+            Status: Enabled
+            ExpirationInDays: 7
+      Tags:
+        - Key: project
+          Value: shaadi-seating-solver
+        - Key: environment
+          Value: !Ref Environment
+
+  # --- Authentication (Amazon Cognito) ---
+  OrganizerUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "shaadi-seating-organizers-${Environment}"
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+
+  OrganizerUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "shaadi-seating-web-${Environment}"
+      UserPoolId: !Ref OrganizerUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  # --- API Gateway (HTTP API v2) ---
+  ShaadiHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Environment
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+          - Idempotency-Key
+          - If-Match
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - DELETE
+          - OPTIONS
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
+      Auth:
+        Authorizers:
+          CognitoJwtAuthorizer:
+            IdentitySource: "$request.header.Authorization"
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${OrganizerUserPool}"
+              audience:
+                - !Ref OrganizerUserPoolClient
+
+  # --- CloudWatch Log Groups (Bounded 14-Day Retention for Cost Control) ---
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/shaadi-api-${Environment}"
+      RetentionInDays: 14
+
+  PrecheckFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/shaadi-precheck-${Environment}"
+      RetentionInDays: 14
+
+  SolverFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/shaadi-solver-${Environment}"
+      RetentionInDays: 14
+
+  PersistFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/shaadi-persist-${Environment}"
+      RetentionInDays: 14
+
+  StateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/shaadi-optimization-${Environment}"
+      RetentionInDays: 14
+
+  # --- Lambda Functions ---
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ApiFunctionLogGroup
+    Properties:
+      FunctionName: !Sub "shaadi-api-${Environment}"
+      CodeUri: ../
+      Handler: backend.handlers.api_handler.lambda_handler
+      MemorySize: 512
+      Timeout: 29
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref OptimizationStateMachine
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ShaadiSeatingTable
+        - S3CrudPolicy:
+            BucketName: !Ref ArtifactsBucket
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt OptimizationStateMachine.Name
+      Events:
+        HealthRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /health
+            Method: GET
+        AuthenticatedProxyRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /{proxy+}
+            Method: ANY
+            Auth:
+              Authorizer: CognitoJwtAuthorizer
+
+  WorkflowPrecheckFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: PrecheckFunctionLogGroup
+    Properties:
+      FunctionName: !Sub "shaadi-precheck-${Environment}"
+      CodeUri: ../
+      Handler: backend.handlers.workflow_handler.lambda_handler
+      MemorySize: 512
+      Timeout: 45
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ShaadiSeatingTable
+        - S3ReadPolicy:
+            BucketName: !Ref ArtifactsBucket
+
+  SolverFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: SolverFunctionLogGroup
+    Properties:
+      FunctionName: !Sub "shaadi-solver-${Environment}"
+      CodeUri: ../
+      Handler: backend.handlers.workflow_handler.lambda_handler
+      MemorySize: 1769
+      Timeout: 60
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ShaadiSeatingTable
+        - S3CrudPolicy:
+            BucketName: !Ref ArtifactsBucket
+
+  WorkflowPersistFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: PersistFunctionLogGroup
+    Properties:
+      FunctionName: !Sub "shaadi-persist-${Environment}"
+      CodeUri: ../
+      Handler: backend.handlers.workflow_handler.lambda_handler
+      MemorySize: 512
+      Timeout: 45
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ShaadiSeatingTable
+        - S3ReadPolicy:
+            BucketName: !Ref ArtifactsBucket
+
+  # --- Step Functions Orchestration ---
+  OptimizationStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "shaadi-optimization-${Environment}"
+      Type: STANDARD
+      DefinitionUri: workflows/optimization_workflow.asl.json
+      DefinitionSubstitutions:
+        PrecheckFunctionArn: !GetAtt WorkflowPrecheckFunction.Arn
+        SolverFunctionArn: !GetAtt SolverFunction.Arn
+        PersistFunctionArn: !GetAtt WorkflowPersistFunction.Arn
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt StateMachineLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkflowPrecheckFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SolverFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WorkflowPersistFunction
+        - CloudWatchLogsFullAccess
+      Tags:
+        project: shaadi-seating-solver
+        environment: !Ref Environment
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway HTTP API endpoint URL
+    Value: !Sub "https://${ShaadiHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref OrganizerUserPool
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref OrganizerUserPoolClient
+  TableName:
+    Description: DynamoDB Table Name
+    Value: !Ref ShaadiSeatingTable
+  ArtifactsBucketName:
+    Description: S3 Artifacts Bucket Name
+    Value: !Ref ArtifactsBucket
+  StateMachineArn:
+    Description: Step Functions Optimization State Machine ARN
+    Value: !Ref OptimizationStateMachine

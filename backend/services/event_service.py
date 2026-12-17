@@ -1,0 +1,349 @@
+"""Event, guest, table, constraint CRUD and validated manual seating moves."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from backend.models.domain import (
+    AuditRecord,
+    Event,
+    Guest,
+    GuestRelationship,
+    PlanMode,
+    SeatingConstraint,
+    SeatingPlan,
+    SolverStatus,
+    Table,
+    utc_now,
+)
+from backend.repositories.dynamodb_repo import (
+    DynamoEventStore,
+    InMemoryEventStore,
+    NotFoundError,
+    ValidationError,
+)
+from backend.validators.input_validator import (
+    export_guests_csv,
+    parse_guests_csv,
+    validate_problem_input,
+)
+from solver.diagnostics.verifier import compute_disruption_metrics, verify_solution
+from solver.models import RsvpStatus, SolverProblem
+
+StoreType = DynamoEventStore | InMemoryEventStore
+
+
+class EventService:
+    def __init__(self, store: StoreType) -> None:
+        self.store = store
+
+    def _audit(
+        self,
+        event_id: str,
+        actor_id: str,
+        action: str,
+        summary: str,
+        ver_before: int,
+        ver_after: int,
+    ) -> None:
+        self.store.put_audit(
+            AuditRecord(
+                audit_id=f"AUD-{uuid.uuid4().hex[:12]}",
+                event_id=event_id,
+                actor_id=actor_id,
+                action=action,
+                summary=summary,
+                event_version_before=ver_before,
+                event_version_after=ver_after,
+            )
+        )
+
+    def create_event(self, organizer_id: str, payload: dict[str, Any]) -> Event:
+        event_id = payload.get("event_id") or f"evt-{uuid.uuid4().hex[:10]}"
+        ev = Event(
+            event_id=event_id,
+            organizer_id=organizer_id,
+            name=payload["name"],
+            event_date=payload["event_date"],
+            venue=payload.get("venue", "Main Venue"),
+            target_capacity=payload.get("target_capacity", 420),
+            zones=payload.get("zones") or Event.model_fields["zones"].default_factory(),
+        )
+        return self.store.create_event(ev)
+
+    def list_events(self, organizer_id: str) -> list[Event]:
+        return self.store.list_events_by_organizer(organizer_id)
+
+    def get_event_summary(self, event_id: str, organizer_id: str) -> dict[str, Any]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        guests = self.store.list_all_guests(event_id)
+        tables = self.store.list_tables(event_id)
+        active_plan: SeatingPlan | None = None
+        if ev.accepted_plan_version is not None:
+            try:
+                active_plan = self.store.get_plan(event_id, ev.accepted_plan_version)
+            except NotFoundError:
+                active_plan = None
+
+        confirmed = [g for g in guests if g.rsvp_status == RsvpStatus.CONFIRMED]
+        pending = [g for g in guests if g.rsvp_status == RsvpStatus.PENDING]
+        cancelled = [g for g in guests if g.rsvp_status == RsvpStatus.CANCELLED]
+        avail_seats = sum(t.capacity for t in tables if t.is_available)
+        assigned_count = len(active_plan.assignments) if active_plan else sum(
+            1 for g in confirmed if g.assigned_table_id
+        )
+
+        return {
+            "event": ev.model_dump(mode="json"),
+            "metrics": {
+                "total_guests": len(guests),
+                "confirmed_guests": len(confirmed),
+                "pending_rsvps": len(pending),
+                "cancelled_guests": len(cancelled),
+                "total_tables": len(tables),
+                "available_seats": avail_seats,
+                "assigned_guests": assigned_count,
+                "unassigned_guests": max(0, len(confirmed) - assigned_count),
+                "satisfaction_score": active_plan.satisfaction_score if active_plan else 0.0,
+                "mandatory_violations": active_plan.mandatory_violations if active_plan else 0,
+                "optimization_status": active_plan.solver_status.value if active_plan else "NOT_RUN",
+            },
+            "active_plan": active_plan.model_dump(mode="json") if active_plan else None,
+        }
+
+    def update_event(
+        self,
+        event_id: str,
+        organizer_id: str,
+        expected_version: int,
+        updates: dict[str, Any],
+    ) -> Event:
+        self.store.get_event(event_id, organizer_id=organizer_id)
+        allowed = {
+            k: v
+            for k, v in updates.items()
+            if k in {"name", "event_date", "venue", "target_capacity", "zones", "weights"}
+        }
+        updated = self.store.bump_event_version(event_id, expected_version, allowed)
+        self._audit(event_id, organizer_id, "UPDATE_EVENT", "Updated event settings", expected_version, updated.event_version)
+        return updated
+
+    # --- Guests ---
+
+    def list_guests(self, event_id: str, organizer_id: str, limit: int = 200, cursor: str | None = None) -> dict[str, Any]:
+        self.store.get_event(event_id, organizer_id=organizer_id)
+        guests, next_cursor = self.store.list_guests(event_id, limit=limit, cursor=cursor)
+        return {
+            "items": [g.model_dump(mode="json") for g in guests],
+            "next_cursor": next_cursor,
+        }
+
+    def upsert_guest(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[Guest, int]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        guest = Guest.model_validate(payload)
+        self.store.put_guest(event_id, guest)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        self._audit(event_id, organizer_id, "UPSERT_GUEST", f"Updated guest {guest.guest_id}", ev.event_version, updated_ev.event_version)
+        return guest, updated_ev.event_version
+
+    def delete_guest(self, event_id: str, organizer_id: str, guest_id: str) -> int:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        self.store.delete_guest(event_id, guest_id)
+        # Clean up dangling relationships pointing to deleted guest
+        for rel in self.store.list_relationships(event_id):
+            if rel.guest_a_id == guest_id or rel.guest_b_id == guest_id:
+                self.store.delete_relationship(event_id, rel.rel_id)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        self._audit(event_id, organizer_id, "DELETE_GUEST", f"Deleted guest {guest_id}", ev.event_version, updated_ev.event_version)
+        return updated_ev.event_version
+
+    def import_guests_csv(self, event_id: str, organizer_id: str, csv_text: str) -> dict[str, Any]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        guests, errors = parse_guests_csv(csv_text)
+        if errors:
+            raise ValidationError("; ".join(errors[:5]))
+        self.store.batch_put_guests(event_id, guests)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        self._audit(event_id, organizer_id, "IMPORT_GUESTS", f"Imported {len(guests)} guests", ev.event_version, updated_ev.event_version)
+        return {"imported_count": len(guests), "event_version": updated_ev.event_version}
+
+    def export_guests_csv(self, event_id: str, organizer_id: str) -> str:
+        self.store.get_event(event_id, organizer_id=organizer_id)
+        guests = self.store.list_all_guests(event_id)
+        return export_guests_csv(guests)
+
+    # --- Relationships, Tables, Constraints ---
+
+    def upsert_relationship(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[GuestRelationship, int]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        rel = GuestRelationship.model_validate(payload)
+        guest_ids = {g.guest_id for g in self.store.list_all_guests(event_id)}
+        if rel.guest_a_id not in guest_ids or rel.guest_b_id not in guest_ids:
+            raise ValidationError("Relationship references unknown guest ID.")
+        self.store.put_relationship(event_id, rel)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        self._audit(event_id, organizer_id, "UPSERT_RELATIONSHIP", f"Saved relationship {rel.rel_id}", ev.event_version, updated_ev.event_version)
+        return rel, updated_ev.event_version
+
+    def delete_relationship(self, event_id: str, organizer_id: str, rel_id: str) -> int:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        self.store.delete_relationship(event_id, rel_id)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        return updated_ev.event_version
+
+    def upsert_table(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[Table, int]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        table = Table.model_validate(payload)
+        self.store.put_table(event_id, table)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        self._audit(event_id, organizer_id, "UPSERT_TABLE", f"Updated table {table.table_id}", ev.event_version, updated_ev.event_version)
+        return table, updated_ev.event_version
+
+    def delete_table(self, event_id: str, organizer_id: str, table_id: str) -> int:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        self.store.delete_table(event_id, table_id)
+        for g in self.store.list_all_guests(event_id):
+            if g.assigned_table_id == table_id:
+                g.assigned_table_id = None
+                g.is_locked = False
+                self.store.put_guest(event_id, g)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        return updated_ev.event_version
+
+    def upsert_constraint(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[SeatingConstraint, int]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        con = SeatingConstraint.model_validate(payload)
+        self.store.put_constraint(event_id, con)
+        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        return con, updated_ev.event_version
+
+    # --- Validated Manual Drag-and-Drop Moves ---
+
+    def _build_problem_snapshot(self, ev: Event) -> SolverProblem:
+        return SolverProblem(
+            event_id=ev.event_id,
+            event_version=ev.event_version,
+            guests=self.store.list_all_guests(ev.event_id),
+            tables=self.store.list_tables(ev.event_id),
+            relationships=self.store.list_relationships(ev.event_id),
+            constraints=self.store.list_constraints(ev.event_id),
+            weights=ev.weights,
+        )
+
+    def validate_manual_move(
+        self,
+        event_id: str,
+        organizer_id: str,
+        guest_id: str,
+        target_table_id: str,
+    ) -> dict[str, Any]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        problem = self._build_problem_snapshot(ev)
+        rep = validate_problem_input(problem)
+        if not rep.is_valid:
+            return {"valid": False, "violations": rep.errors}
+
+        if ev.accepted_plan_version is None:
+            base_assignments = {
+                g.guest_id: g.assigned_table_id
+                for g in problem.guests
+                if g.rsvp_status == RsvpStatus.CONFIRMED and g.assigned_table_id
+            }
+        else:
+            plan = self.store.get_plan(event_id, ev.accepted_plan_version)
+            base_assignments = dict(plan.assignments)
+
+        candidate = dict(base_assignments)
+        # Allow moving a locked guest explicitly ONLY if unlocked or target matches lock;
+        # verifier enforces H6 lock unless lock flag is changed separately.
+        candidate[guest_id] = target_table_id
+        ver = verify_solution(problem, candidate, allow_partial=True)
+        return {
+            "valid": ver.is_valid,
+            "violations": ver.violations,
+            "satisfaction_score": ver.satisfaction_score,
+        }
+
+    def execute_manual_move(
+        self,
+        event_id: str,
+        organizer_id: str,
+        guest_id: str,
+        target_table_id: str,
+        lock_guest: bool | None = None,
+    ) -> SeatingPlan:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        guests = self.store.list_all_guests(event_id)
+        guest_map = {g.guest_id: g for g in guests}
+        if guest_id not in guest_map:
+            raise NotFoundError(f"Guest '{guest_id}' not found.")
+
+        guest = guest_map[guest_id]
+        if lock_guest is not None:
+            guest.is_locked = lock_guest
+        if guest.is_locked and guest.assigned_table_id and guest.assigned_table_id != target_table_id:
+            if lock_guest is not True:
+                raise ValidationError(
+                    f"Guest '{guest.name}' is locked to '{guest.assigned_table_id}'. Unlock before moving."
+                )
+
+        prev_assignments: dict[str, str] = {}
+        if ev.accepted_plan_version is not None:
+            prev_assignments = dict(self.store.get_plan(event_id, ev.accepted_plan_version).assignments)
+        else:
+            prev_assignments = {
+                g.guest_id: g.assigned_table_id
+                for g in guests
+                if g.rsvp_status == RsvpStatus.CONFIRMED and g.assigned_table_id
+            }
+
+        # Temporarily reflect target table if locking onto new seat
+        if lock_guest is True:
+            guest.assigned_table_id = target_table_id
+
+        problem = SolverProblem(
+            event_id=ev.event_id,
+            event_version=ev.event_version,
+            guests=list(guest_map.values()),
+            tables=self.store.list_tables(event_id),
+            relationships=self.store.list_relationships(event_id),
+            constraints=self.store.list_constraints(event_id),
+            weights=ev.weights,
+        )
+        candidate = dict(prev_assignments)
+        candidate[guest_id] = target_table_id
+
+        ver = verify_solution(problem, candidate, allow_partial=True)
+        if not ver.is_valid:
+            raise ValidationError("; ".join(ver.violations))
+
+        guest.assigned_table_id = target_table_id
+        self.store.put_guest(event_id, guest)
+
+        new_ver_num = self.store.next_plan_version(event_id)
+        updated_ev = self.store.bump_event_version(
+            event_id, ev.event_version, {"accepted_plan_version": new_ver_num}
+        )
+        plan = SeatingPlan(
+            plan_version=new_ver_num,
+            base_event_version=updated_ev.event_version,
+            mode=PlanMode.INCREMENTAL,
+            status="ACCEPTED",
+            solver_status=SolverStatus.FEASIBLE,
+            satisfaction_score=ver.satisfaction_score,
+            mandatory_violations=0,
+            assignments=candidate,
+            disruption_metrics=compute_disruption_metrics(prev_assignments, candidate),
+            created_at=utc_now(),
+        )
+        self.store.put_plan(event_id, plan)
+        self._audit(
+            event_id,
+            organizer_id,
+            "MANUAL_MOVE",
+            f"Moved {guest_id} to {target_table_id} in Plan v{new_ver_num}",
+            ev.event_version,
+            updated_ev.event_version,
+        )
+        return plan

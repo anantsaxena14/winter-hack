@@ -15,6 +15,7 @@ from solver.models import (
     SeatingAssignment,
     SeatingConstraint,
     SeatingPlan,
+    SolverStatus,
     SolverWeights,
     Table,
     utc_now,
@@ -121,5 +122,6 @@ __all__ = [
     "SeatingAssignment",
     "SeatingConstraint",
     "SeatingPlan",
+    "SolverStatus",
     "Table",
 ]

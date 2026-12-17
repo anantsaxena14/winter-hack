@@ -9,13 +9,13 @@
 
 ## Overall Implementation Progress
 
-`[██████████░░░░░░░░░░] 51%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18% + Phase 5: 10%)*
+`[█████████████░░░░░░░] 63%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18% + Phase 5: 10% + Phase 6: 12%)*
 
-- **Current Phase:** Phase 5 — Edge Cases and Infeasibility Handling *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%)
-- **Pending Phases:** Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
+- **Current Phase:** Phase 6 — AWS Backend and Orchestration *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%)
+- **Pending Phases:** Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
 - **Blocked Tasks:** None (Phase 0 SCP blocker resolved by authenticating with `shaadi-project` in `ap-southeast-2`)
-- **Next Action:** Obtain user approval to begin **Phase 6 — AWS Backend and Orchestration**
+- **Next Action:** Obtain user approval to begin **Phase 7 — Frontend and Interactive Seating Planner**
 
 ---
 
@@ -64,7 +64,15 @@
 - [x] Implement CP-SAT assumption-based conflict localization (`solver/diagnostics/conflict_analyzer.py`)
 - [x] Wire preliminary checks, assumption explanations, partial-mode unassigned reasons, and timeout disclaimers into `solver/engine.py`
 - [x] Document and test edge-case matrix (`docs/edge-case-matrix.md`, `tests/edge_cases/test_edge_case_matrix.py`)
-### [ ] Phase 6 — AWS Backend and Orchestration (12%)
+### [x] Phase 6 — AWS Backend and Orchestration (12%)
+- [x] Verify Python 3.12 Linux `manylinux_2_27_x86_64` wheel size for `ortools==9.12.4544` + `pydantic==2.14.4` (`210.16 MB` unzipped < `250 MB` Lambda limit)
+- [x] Implement PII-safe CloudWatch JSON logger, restricted CORS, error envelopes, and bounded backoff (`backend/services/observability.py`)
+- [x] Implement DynamoDB + S3 overflow repository & parity in-memory store (`backend/repositories/dynamodb_repo.py`)
+- [x] Implement event/guest/table/constraint CRUD, CSV import/export, and manual move validation (`backend/services/event_service.py`)
+- [x] Implement async optimization lifecycle with idempotency keys and stale `event_version` protection (`backend/services/optimization_service.py`)
+- [x] Implement API Gateway HTTP API Lambda handler & Step Functions task handler (`backend/handlers/api_handler.py`, `backend/handlers/workflow_handler.py`)
+- [x] Author Step Functions ASL (`infrastructure/workflows/optimization_workflow.asl.json`) and SAM template (`infrastructure/template.yaml`) passing `sam validate --lint`
+- [x] Add Phase 6 integration tests (`tests/integration/test_phase6_backend_and_workflow.py`)
 ### [ ] Phase 7 — Frontend and Interactive Seating Planner (12%)
 ### [ ] Phase 8 — Dynamic RSVP and Incremental Optimization (10%)
 ### [ ] Phase 9 — Security, Reliability and Performance Testing (7%)
@@ -86,6 +94,8 @@
 | Phase 4 | Solver benchmarks (25–400 guests, greedy vs CP-SAT) | `.\.venv\Scripts\python.exe tests/benchmarks/benchmark_solver.py` | **400/400 seated, 0 violations** (`10.45s`, `12.70 MB` peak; greedy hint boosted 400-guest satisfaction `37.81% -> 57.14%`) |
 | Phase 4 | Full test suite (Phases 1–4) | `.\.venv\Scripts\pytest.exe -v` | **19 passed in 11.49s** |
 | Phase 5 | Full test suite + edge-case matrix | `.\.venv\Scripts\pytest.exe -v` | **25 passed in 16.57s** |
+| Phase 6 | SAM template lint validation | `sam validate --lint --template-file infrastructure/template.yaml` | **Passed** (`LINT_EXIT=0`, valid SAM template) |
+| Phase 6 | Full test suite + backend/workflow integration | `.\.venv\Scripts\pytest.exe -v` | **29 passed in 16.83s** |
 
 ---
 
@@ -96,12 +106,13 @@
 3. **React `18.3.1` + `@dnd-kit/core` + Tailwind CSS v4:** Chosen to avoid React 19 peer dependency conflicts with `@dnd-kit/core` while keeping bundle size small and accessible keyboard/pointer drag-and-drop intact.
 4. **Target AWS Region `ap-southeast-2`:** Selected to match the user's active AWS project environment (`shaadi-project`).
 5. **Compact $O(|F|\cdot|T|)$ Family Cohesion + Warm-Start Hints:** Replaced $O(|F|^2\cdot|T|)$ pairwise family variables with tight convex-hull family-table indicators (`fvar <= fam_at_t`), cutting 400-guest peak solver memory from `32.39 MB` to `12.70 MB`, while greedy hints boosted 400-guest satisfaction from `37.81%` to `57.14%` (with `0` hard violations vs. greedy leaving 18 guests unseated).
+6. **Standard Lambda Zip Packaging Verified (`210.16 MB`):** Measured `ortools==9.12.4544` + `pydantic==2.14.4` (`manylinux_2_27_x86_64`, Python 3.12) at `210.16 MB` unzipped, fitting within AWS Lambda's `250 MB` limit without requiring Docker/ECR.
 
 ---
 
 ## Known Limitations
 
-- **Docker not installed locally:** Not needed now, but if Linux `ortools` wheels exceed Lambda's 250 MB zip deployment limit in Phase 6, Docker Desktop will be required to build a Lambda container image for ECR.
-- **`infrastructure/template.yaml` skeleton:** Contains no `Resources` yet (populated in Phase 6), so `sam validate` returns `'Resources' section is required` until Phase 6 adds AWS resources.
+- **Docker not installed locally:** Not needed for current `210.16 MB` Linux wheel packaging (`manylinux_2_27_x86_64`); only required if future dependencies push unzipped size over `250 MB`.
+- **Live AWS deployment pending Phase 10:** Backend integration tests in Phase 6 verify handlers, persistence semantics, and Step Functions task chaining against `InMemoryEventStore`; live AWS stack deployment (`sam deploy`) occurs in Phase 10 after cost review.
 - **AWS Budget:** No AWS Budget alert is configured yet on account `249903138000` (recommended before Phase 10 deployment).
 - **Git remote push:** Authorized to commit and push to `origin/main` after each completed phase.
