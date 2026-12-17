@@ -368,14 +368,18 @@ export async function completeGoogleOnboardingPassword(password: string): Promis
     body: "{}",
   });
   const text = await res.text();
-  const data = (text ? JSON.parse(text) : {}) as OnboardingCompleteResponse & { error?: { message?: string } };
+  const data = (text ? JSON.parse(text) : {}) as OnboardingCompleteResponse & {
+    error?: { message?: string };
+    message?: string;
+  };
   if (!res.ok) {
-    throw new Error(data?.error?.message || "Could not finalize organizer onboarding.");
+    throw new Error(data?.error?.message || data?.message || "Could not finalize organizer onboarding.");
   }
+  const refreshedToken = await user.getIdToken(true);
 
   const session: AuthSession = {
     uid: data.profile.organizer_id,
-    token: freshToken,
+    token: refreshedToken,
     email: data.profile.email,
     displayName: data.profile.display_name,
     photoUrl: data.profile.photo_url,

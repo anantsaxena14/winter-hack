@@ -208,7 +208,7 @@ def handle_api_request(
     caller = _extract_verified_caller(event, fb_svc)
     if not caller or not caller.uid:
         return error_response(401, "UNAUTHORIZED", "Valid Firebase authentication token is required.", origin=origin)
-    if not caller.email_verified:
+    if not (caller.email_verified or "google.com" in caller.providers):
         return error_response(403, "EMAIL_NOT_VERIFIED", "A verified email address is required.", origin=origin)
 
     organizer_id = caller.uid
@@ -288,6 +288,11 @@ def handle_api_request(
                 return error_response(403, "GOOGLE_REGISTRATION_REQUIRED", "Registration must be completed through verified Google Sign-In.", origin=origin)
             if "password" not in record.providers:
                 return error_response(400, "PASSWORD_NOT_LINKED", "Please link an email/password credential to your Google account first.", origin=origin)
+            if not record.email_verified and (fb_svc is not None or os.getenv("FIREBASE_SECRET_ARN") or os.getenv("FIREBASE_CREDENTIALS_FILE")):
+                try:
+                    (fb_svc or _get_firebase_auth()).mark_email_verified(record.uid)
+                except Exception as exc:
+                    log_event("warning", "mark_email_verified_skipped", error_type=type(exc).__name__)
 
             existing = active_store.get_organizer(record.uid)
             now = utc_now()

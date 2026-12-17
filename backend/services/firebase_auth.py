@@ -137,3 +137,10 @@ class FirebaseAuthService:
         settings = auth.ActionCodeSettings(url=continue_url, handle_code_in_app=True)
         link = auth.generate_password_reset_link(user.email, action_code_settings=settings, app=app)
         return link, user.uid
+
+    def mark_email_verified(self, uid: str) -> None:
+        """Preserve email_verified=True after a Google-verified user links a password."""
+        from firebase_admin import auth
+
+        app = self._get_app()
+        auth.update_user(uid, email_verified=True, app=app)

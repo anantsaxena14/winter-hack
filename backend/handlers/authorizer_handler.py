@@ -55,7 +55,8 @@ def handle_authorizer(
         log_event("error", "firebase_authorizer_error", error_type=type(exc).__name__)
         return {"isAuthorized": False}
 
-    if not user.email_verified:
+    email_trusted = user.email_verified or ("google.com" in user.providers)
+    if not email_trusted:
         log_event("warning", "firebase_authorizer_unverified_email", uid=user.uid)
         return {"isAuthorized": False}
 

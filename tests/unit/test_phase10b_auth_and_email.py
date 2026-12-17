@@ -41,6 +41,11 @@ class FakeFirebaseAuth:
             return None
         return f"{continue_url}?mode=resetPassword&oobCode=secret-oob-code-999", uid
 
+    def mark_email_verified(self, uid: str) -> None:
+        rec = self.records.get(uid)
+        if rec:
+            rec.email_verified = True
+
 
 def _bearer_event(method: str, path: str, token: str | None = None, body: Any = None, headers: dict[str, str] | None = None) -> dict[str, Any]:
     hdrs = dict(headers or {})
@@ -178,6 +183,30 @@ def test_firebase_authorizer_onboarding_guard_and_forgot_password_hardening(capl
     assert handle_authorizer({"headers": {}}, firebase_auth=fb) == {"isAuthorized": False}
     auth_ok = handle_authorizer({"headers": {"Authorization": "Bearer tok-pw-only"}}, firebase_auth=fb)
     assert auth_ok["isAuthorized"] is True
+
+    # Unverified password-only user MUST still fail authorizer
+    fb.tokens["tok-pw-unverified"] = VerifiedFirebaseUser(
+        uid="uid-pw-unv",
+        email="unv@example.com",
+        email_verified=False,
+        display_name="Unv",
+        photo_url=None,
+        sign_in_provider="password",
+        providers=["password"],
+    )
+    assert handle_authorizer({"headers": {"Authorization": "Bearer tok-pw-unverified"}}, firebase_auth=fb) == {"isAuthorized": False}
+
+    # Google-linked user whose email_verified flipped false during linkWithCredential STILL passes
+    fb.tokens["tok-g-linked-unv"] = VerifiedFirebaseUser(
+        uid="uid-g-unv",
+        email="g@example.com",
+        email_verified=False,
+        display_name="G",
+        photo_url=None,
+        sign_in_provider="google.com",
+        providers=["google.com", "password"],
+    )
+    assert handle_authorizer({"headers": {"Authorization": "Bearer tok-g-linked-unv"}}, firebase_auth=fb)["isAuthorized"] is True
 
     me_rogue = handle_api_request(_bearer_event("GET", "/auth/me", "tok-pw-only"), store=store, opt_service=opt_svc, firebase_auth=fb, email_service=email_svc)
     assert me_rogue["statusCode"] == 200
