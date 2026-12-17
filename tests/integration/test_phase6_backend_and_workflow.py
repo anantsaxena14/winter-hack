@@ -66,9 +66,12 @@ def test_auth_ownership_payload_limit_and_optimistic_concurrency() -> None:
     store = InMemoryEventStore()
     opt_svc = OptimizationService(store)
 
-    # Public health check
+    # Public health check (both root and HTTP API stage-prefixed paths)
     health = handle_api_request(_api_event("GET", "/health", sub=None), store=store, opt_service=opt_svc)
     assert health["statusCode"] == 200
+    staged_health_evt = _api_event("GET", "/dev/health", sub=None)
+    staged_health_evt["requestContext"]["stage"] = "dev"
+    assert handle_api_request(staged_health_evt, store=store, opt_service=opt_svc)["statusCode"] == 200
 
     # Missing JWT sub -> 401
     unauth = handle_api_request(_api_event("GET", "/events", sub=None), store=store, opt_service=opt_svc)

@@ -196,3 +196,26 @@ def test_dynamodb_repository_conditional_expressions_via_botocore_stub() -> None
             assert False, "Expected ConflictError on ConditionalCheckFailedException"
         except ConflictError:
             pass
+
+    from backend.models.domain import JobStatus, OptimizationJob, PlanMode, SeatingPlan, SolverStatus
+
+    plan = SeatingPlan(
+        event_id="evt-stub",
+        plan_version=1,
+        base_event_version=1,
+        mode=PlanMode.INITIAL,
+        solver_status=SolverStatus.OPTIMAL,
+    )
+    job = OptimizationJob(
+        job_id="job-stub",
+        event_id="evt-stub",
+        organizer_id="org-1",
+        snapshot_event_version=1,
+        mode=PlanMode.INITIAL,
+        status=JobStatus.SUCCEEDED,
+        stage_message="Done",
+    )
+    stub2 = Stubber(client)
+    stub2.add_response("transact_write_items", {}, expected_params={"TransactItems": ANY})
+    with stub2:
+        repo.publish(job, plan)

@@ -471,11 +471,11 @@ class DynamoEventStore:
                      "ConditionExpression": "attribute_not_exists(PK)"}},
             {"Update": {"TableName": self.table_name, "Key": {"PK": item["PK"], "SK": item["SK"]},
                 "ConditionExpression": "#s IN (:verify, :pre)",
-                "UpdateExpression": "SET #s=:s, resulting_plan_version=:v, stage_message=:m, updated_at=:t, diagnostics=:d",
-                "ExpressionAttributeNames": {"#s": "status"},
+                "UpdateExpression": "SET #s=:s, resulting_plan_version=:v, stage_message=:m, updated_at=:t, #d=:d",
+                "ExpressionAttributeNames": {"#s": "status", "#d": "diagnostics"},
                 "ExpressionAttributeValues": {":verify": "VERIFYING", ":pre": "PRECHECK",
                     ":s": item["status"], ":v": plan.plan_version, ":m": job.stage_message,
-                    ":t": item["updated_at"], ":d": job.diagnostics}}},
+                    ":t": item["updated_at"], ":d": item["diagnostics"]}}},
         ]
         try:
             with_backoff(lambda: self.table.meta.client.transact_write_items(TransactItems=writes))

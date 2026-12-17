@@ -30,6 +30,28 @@ if __name__ == "__main__":
     requirements = ["-r", str(ROOT / "backend/requirements.txt")]
     if args.solver:
         requirements += ["-r", str(ROOT / "solver/requirements.txt")]
-    subprocess.run([sys.executable, "-m", "pip", "install", "--no-compile",
-                    "--target", str(args.destination), *requirements], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-compile",
+            "--platform",
+            "manylinux_2_28_x86_64",
+            "--platform",
+            "manylinux_2_27_x86_64",
+            "--platform",
+            "manylinux_2_17_x86_64",
+            "--python-version",
+            "3.12",
+            "--only-binary=:all:",
+            "--implementation",
+            "cp",
+            "--target",
+            str(args.destination),
+            *requirements,
+        ],
+        check=True,
+    )
     stage(args.destination, args.solver)

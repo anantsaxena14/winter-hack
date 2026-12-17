@@ -74,6 +74,18 @@ def _parse_body(event: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _normalize_path(event: dict[str, Any], path: str) -> str:
+    rc = event.get("requestContext") or {}
+    stage = str(rc.get("stage") or "").strip("/")
+    if stage and stage != "$default":
+        prefix = f"/{stage}"
+        if path == prefix:
+            return "/"
+        if path.startswith(prefix + "/"):
+            return path[len(prefix) :]
+    return path
+
+
 @measure_request("api_duration")
 def handle_api_request(
     event: dict[str, Any],
@@ -85,7 +97,8 @@ def handle_api_request(
     rc = event.get("requestContext") or {}
     http_info = rc.get("http") or {}
     method = str(http_info.get("method") or event.get("httpMethod") or "GET").upper()
-    path = str(event.get("rawPath") or http_info.get("path") or event.get("path") or "/")
+    raw_path = str(event.get("rawPath") or http_info.get("path") or event.get("path") or "/")
+    path = _normalize_path(event, raw_path)
 
     if method == "OPTIONS":
         return json_response(204, {}, origin=origin)

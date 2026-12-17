@@ -3,19 +3,20 @@
 **Team:** IV Bits
 **Repository:** https://github.com/anantsaxena14/winter-hack
 **Target AWS Region:** `ap-southeast-2` (Sydney)
-**AWS Profile:** `shaadi-project`
-**Deployment Target:** Shared AWS project **New Project**
+**AWS Profile:** `komal`
+**Deployment Target:** Shared AWS account `136725693644`
+**Live Frontend URL:** `https://main.d1qb2aqi9nou91.amplifyapp.com`
+**Live API Endpoint:** `https://1uknhaqgw4.execute-api.ap-southeast-2.amazonaws.com/dev`
 ---
 
 ## Overall Implementation Progress
 
-`[██████████████████░░] 92%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18% + Phase 5: 10% + Phase 6: 12% + Phase 7: 12% + Phase 8: 10% + Phase 9: 7%)*
+`[███████████████████░] 97%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18% + Phase 5: 10% + Phase 6: 12% + Phase 7: 12% + Phase 8: 10% + Phase 9: 7% + Phase 10: 5%)*
 
-- **Current Phase:** Phase 9 — Security, Reliability and Performance Testing *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%)
-- **Pending Phases:** Phase 10 (5%), Phase 11 (3%)
-- **Deployment preflight:** Confirm that the `shaadi-project` CLI profile targets the shared **New Project** account and uses an authorized IAM identity.
-- **Next Action:** Obtain user approval & AWS cost review before **Phase 10 — AWS Deployment and End-to-End Validation**
+- **Current Phase:** Phase 10 — AWS Deployment and End-to-End Validation *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%)
+- **Pending Phases:** Phase 11 (3%)
+- **Next Action:** Obtain user approval before starting **Phase 11 — Documentation and Hackathon Submission**
 
 ---
 
@@ -91,7 +92,13 @@
 - [x] Run authorization, restricted CORS, concurrency race (6-thread optimistic lock & idempotency), and `botocore.stub.Stubber` DynamoDB tests (`tests/integration/test_phase9_security_and_concurrency.py`)
 - [x] Run static security & frontend accessibility checks (`tests/unit/test_phase9_accessibility_and_security.py`), `pip check`, and `npm audit`
 - [x] Benchmark 25–800 guest scalability (`wedding_800.json`: `800/800` seated with `0` violations in `22.66s` at 20s limit) & update `docs/edge-case-matrix.md`
-### [ ] Phase 10 — AWS Deployment and End-to-End Validation (5%)
+### [x] Phase 10 — AWS Deployment and End-to-End Validation (5%)
+- [x] Verify `komal` IAM profile (`arn:aws:iam::136725693644:user/anant`, group `ShaadiProjectTeam`) and `ap-southeast-2` service permissions
+- [x] Create and deploy frontend to AWS Amplify (`d1qb2aqi9nou91` -> `https://main.d1qb2aqi9nou91.amplifyapp.com`, job `SUCCEED`, HTTP `200`)
+- [x] Fix HTTP API stage prefix stripping (`_normalize_path` in `backend/handlers/api_handler.py`), DynamoDB reserved keyword `#d` (`diagnostics` in `backend/repositories/dynamodb_repo.py`), and cross-platform Linux wheel build (`infrastructure/package_function.py` + `scripts/build_sam_artifacts.py`)
+- [x] Deploy updated `shaadi-seating-dev` SAM stack with restricted CORS (`AllowedOrigin=https://main.d1qb2aqi9nou91.amplifyapp.com`)
+- [x] Execute live AWS E2E test (Cognito `USER_PASSWORD_AUTH`, API Gateway `200/401/201/202`, Step Functions `shaadi-optimization-dev`, CP-SAT Solver Lambda Plan v1 `OPTIMAL` + Incremental Plan v2 `FEASIBLE` `100.0%` preserved, CloudWatch log streams verified)
+- [x] Document deployment details, cost controls, and cleanup commands (`docs/aws-deployment.md`)
 ### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
 
 ---
@@ -118,6 +125,8 @@
 | Phase 9 | Dependency security audits | `pip check` & `npm audit` | **0 broken Python reqs; 0 npm vulnerabilities** |
 | Phase 9 | Scalability benchmark (25–800 guests) | `tests/benchmarks/benchmark_solver.py` + 20s 800-guest check | **400/400 `69.31%` (`10.48s`, `13.1 MB`); 800/800 `66.1%` (`22.66s`, `0` violations)** |
 | Phase 9 | Full test suite (unit, integration, edge cases, security, concurrency) | `.\.venv\Scripts\pytest.exe -v` | **40 passed in 14.32s** |
+| Phase 10 | Live AWS E2E (`Cognito -> API GW -> SFN -> CP-SAT -> DynamoDB`) | `verify_aws_e2e.py` (profile `komal`, `ap-southeast-2`) | **Passed (`GET /health 200`, `401` unauth, Plan v1 `OPTIMAL`, Plan v2 `FEASIBLE` `100.0%` preserved, CloudWatch streams verified)** |
+| Phase 10 | Full test suite after AWS fixes | `.\.venv\Scripts\pytest.exe -v` | **57 passed in 6.91s** |
 
 ---
 
@@ -134,7 +143,7 @@
 
 ## Known Limitations
 
-- **Docker not installed locally:** Not needed for current `210.16 MB` Linux wheel packaging (`manylinux_2_27_x86_64`); only required if future dependencies push unzipped size over `250 MB`.
-- **Live AWS deployment pending Phase 10:** Backend integration tests in Phase 6 verify handlers, persistence semantics, and Step Functions task chaining against `InMemoryEventStore`; live AWS stack deployment (`sam deploy`) occurs in Phase 10 after cost review.
-- **AWS Budget:** Budget alert status for **New Project** is pending verification before Phase 10 deployment.
+- **Docker not installed locally:** Solved cleanly via cross-platform Linux `manylinux` wheel flags in `infrastructure/package_function.py` and `scripts/build_sam_artifacts.py` (`ortools` + `pydantic` fit within AWS Lambda's `250 MB` limit).
+- **Amplify manual deployment vs Git CI/CD:** Frontend is currently deployed via Amplify manual zip upload (`jobId=1`, `SUCCEED`) with `amplify.yml` and `VITE_*` env vars configured; connecting GitHub OAuth in Amplify Console enables automatic git-push rebuilds.
+- **AWS Budget:** Budget alert setup on account `136725693644` should be confirmed by the account owner (`komal`) in AWS Billing & Cost Management.
 - **Git remote push:** Authorized to commit and push to `origin/main` after each completed phase.
