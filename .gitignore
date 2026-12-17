@@ -1,0 +1,31 @@
+# Dependencies & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Environment & Secrets (NEVER commit credentials)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws-sam/
+samconfig.toml
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+
+# Coverage & benchmark temporary outputs
+htmlcov/
+.coverage
+coverage.xml

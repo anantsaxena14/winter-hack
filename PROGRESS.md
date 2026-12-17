@@ -1,0 +1,85 @@
+# Shaadi Seating Solver — Implementation Progress
+
+**Team:** IV Bits  
+**Repository:** https://github.com/anantsaxena14/winter-hack  
+**Target AWS Region:** `ap-southeast-2` (Sydney)  
+**AWS Profile:** `shaadi-project`
+
+---
+
+## Overall Implementation Progress
+
+`[███░░░░░░░░░░░░░░░░░] 15%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7%)*
+
+- **Current Phase:** Phase 2 — UI/UX Foundation *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%)
+- **Pending Phases:** Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
+- **Blocked Tasks:** None (Phase 0 SCP blocker resolved by authenticating with `shaadi-project` in `ap-southeast-2`)
+- **Next Action:** Obtain user approval to begin **Phase 3 — Data Modelling and Constraints**
+
+---
+
+## Phase Checklists
+
+### [x] Phase 0 — AWS Authentication and Environment Verification (3%)
+- [x] Connect AWS account securely via `aws login --profile shaadi-project --region ap-southeast-2`
+- [x] Verify `aws sts get-caller-identity` (`AccountFullAccessRole`, Account `249903138000`)
+- [x] Verify AWS CLI (`2.44.2`), SAM CLI (`1.175.0`), Node (`v24.16.0`), npm (`11.13.0`), Python (`3.12.10`), Git, GitHub CLI (`2.97.0`)
+- [x] Verify service availability in `ap-southeast-2` (CloudFormation, Lambda, Step Functions, DynamoDB, API Gateway v2, Cognito, Amplify, CloudWatch Logs, S3, ECR)
+- [x] Document billing safeguards & temporary session note
+
+### [x] Phase 1 — Architecture and Project Initialization (5%)
+- [x] Finalize system architecture (`ARCHITECTURE.md`)
+- [x] Document DynamoDB single-table schema and access patterns (`docs/dynamodb-design.md`)
+- [x] Document REST API contracts (`docs/api-contracts.md`)
+- [x] Create monorepo directory layout (`frontend/`, `backend/`, `solver/`, `infrastructure/`, `tests/`, `datasets/`, `scripts/`, `docs/`, `.github/workflows/`)
+- [x] Configure Python `3.12` venv (`.venv`) with `ortools==9.12.4544`, `pydantic==2.14.4`, `boto3==1.45.2`, `pytest==8.4.2`
+- [x] Configure frontend Vite + React + TypeScript + Tailwind CSS v4 + Motion + Lucide + TanStack Query + `@dnd-kit/core`
+- [x] Configure `.gitignore`, `.env.example`, `pyproject.toml`, and `README.md`
+- [x] Run baseline verification tests (`pytest` and `frontend` production build)
+
+### [x] Phase 2 — UI/UX Foundation (7%)
+- [x] Design tokens (warm ivory `#F7F6F0`, muted sage `#657C68`, charcoal green `#29352D`, semantic alerts in `tokens.css`)
+- [x] Typography (`Newsreader` + `Plus Jakarta Sans`), responsive `AppShell` navigation, and hash routing
+- [x] Reusable UI primitives (`Primitives.tsx`), layout-matched skeletons (`Skeletons.tsx`), `JobStageStepper.tsx`, and reduced-motion-safe Motion transitions
+- [x] Representative page layouts for all 10 screens (`Auth`, `Events`, `Dashboard`, `Guests`, `Tables`, `Constraints`, `Planner`, `Results`, `History`, `Settings`)
+
+### [ ] Phase 3 — Data Modelling and Constraints (8%)
+### [ ] Phase 4 — Core Optimization Engine (18%)
+### [ ] Phase 5 — Edge Cases and Infeasibility Handling (10%)
+### [ ] Phase 6 — AWS Backend and Orchestration (12%)
+### [ ] Phase 7 — Frontend and Interactive Seating Planner (12%)
+### [ ] Phase 8 — Dynamic RSVP and Incremental Optimization (10%)
+### [ ] Phase 9 — Security, Reliability and Performance Testing (7%)
+### [ ] Phase 10 — AWS Deployment and End-to-End Validation (5%)
+### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
+
+---
+
+## Testing Results
+
+| Phase | Check | Command | Result |
+| --- | --- | --- | --- |
+| Phase 1 | Python structure & CP-SAT smoke tests | `.\.venv\Scripts\pytest.exe -v` | **3 passed in 1.00s** |
+| Phase 1 | Frontend TypeScript & Vite build | `npm run build` (`tsc -b && vite build`) | **Passed** (27 modules, built in 493ms, 0 npm audit vulnerabilities) |
+| Phase 2 | Frontend TypeScript typecheck | `npm run typecheck` (`tsc --noEmit`) | **Passed** (0 errors) |
+| Phase 2 | Frontend UI foundation production build | `npm run build` (`tsc -b && vite build`) | **Passed** (2050 modules, built in 2.44s) |
+| Phase 2 | UI foundation & Phase 1 test suite | `.\.venv\Scripts\pytest.exe -v` | **6 passed in 0.90s** |
+
+---
+
+## Important Architectural Decisions
+
+1. **Pure Solver Decoupling:** `solver/` has zero dependency on `boto3` or AWS services (verified by automated test), enabling fast offline benchmarking and unit testing.
+2. **Single-Table DynamoDB + Optimistic Concurrency:** All event entities share `PK = EVENT#<event_id>` with `GSI1` for organizer event listing, direct job lookup, and plan/table assignment queries; mutations enforce `event_version` conditional writes to prevent stale optimization overwrites.
+3. **React `18.3.1` + `@dnd-kit/core` + Tailwind CSS v4:** Chosen to avoid React 19 peer dependency conflicts with `@dnd-kit/core` while keeping bundle size small and accessible keyboard/pointer drag-and-drop intact.
+4. **Target AWS Region `ap-southeast-2`:** Selected to match the user's active AWS project environment (`shaadi-project`).
+
+---
+
+## Known Limitations
+
+- **Docker not installed locally:** Not needed now, but if Linux `ortools` wheels exceed Lambda's 250 MB zip deployment limit in Phase 6, Docker Desktop will be required to build a Lambda container image for ECR.
+- **`infrastructure/template.yaml` skeleton:** Contains no `Resources` yet (populated in Phase 6), so `sam validate` returns `'Resources' section is required` until Phase 6 adds AWS resources.
+- **AWS Budget:** No AWS Budget alert is configured yet on account `249903138000` (recommended before Phase 10 deployment).
+- **Git remote push:** Authorized to commit and push to `origin/main` after each completed phase.
