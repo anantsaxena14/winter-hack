@@ -1,6 +1,6 @@
 # API Contracts (API Gateway HTTP API)
 
-All endpoints except `/health` require `Authorization: Bearer <Cognito-JWT>`. Every event-scoped endpoint enforces `event.organizer_id == jwt.claims.sub`.
+All protected endpoints require `Authorization: Bearer <Firebase-ID-Token>`. Every event-scoped endpoint verifies the Firebase ID token, confirms verified Google onboarding (`onboarding_completed == true`), and enforces `event.organizer_id == firebase_uid`.
 
 ---
 
@@ -22,6 +22,14 @@ All endpoints except `/health` require `Authorization: Bearer <Cognito-JWT>`. Ev
 
 ### Health
 - `GET /health` -> `200 { "status": "ok", "version": "1.0.0" }`
+
+### Authentication & Onboarding (Firebase Auth + DynamoDB + SES)
+- `GET /auth/me` (requires valid Firebase ID token, allowed before onboarding completes) -> `200 { "firebase_uid": "...", "email": "...", "onboarding_completed": true|false, "auth_providers": ["google.com", "password"], "email_verified": true }`
+- `POST /auth/onboarding/complete` (requires valid Firebase ID token with verified `google.com` + `password` linked provider on the same UID) -> `200 { "profile": {...}, "welcome_email": { "status": "ACCEPTED_BY_SES|FAILED|SKIPPED", ... } }`
+- `POST /auth/forgot-password` (public, rate-limited, duplicate-guarded)
+  - Body: `{ "email": "user@example.com" }`
+  - Response `200` (enumeration-safe generic message): `{ "message": "If an eligible account exists for this email address, a password reset link will be sent." }`
+- `POST /auth/password-changed-notify` (authenticated after reset/change where supported) -> sends Password Changed confirmation email via SES.
 
 ### Events
 - `GET /events` -> List events owned by authenticated organizer
@@ -48,7 +56,7 @@ All endpoints except `/health` require `Authorization: Bearer <Cognito-JWT>`. Ev
 - `GET /events/{eventId}/constraints` -> List event constraints & soft preference weights
 - `POST /events/{eventId}/constraints` -> Add/update constraint
 
-### Optimization & Seating Plans
+### Optimization & Seating Plans & Transactional Emails
 - `POST /events/{eventId}/optimize` (Header: `Idempotency-Key: <uuid>`)
   - Body: `{ "mode": "INITIAL | INCREMENTAL | FULL", "allow_partial": false, "time_limit_seconds": 15 }`
   - Response `202`: `{ "job_id": "...", "status": "QUEUED", "snapshot_event_version": 12 }`
@@ -62,3 +70,7 @@ All endpoints except `/health` require `Authorization: Bearer <Cognito-JWT>`. Ev
   - Response `200`: `{ "valid": true|false, "violations": [...] }`
 - `POST /events/{eventId}/plans/active/move`
   - Executes validated manual drag-and-drop move and creates a new minor plan revision / audit record.
+- `POST /events/{eventId}/invitations/send` (Header: `Idempotency-Key: <uuid>`)
+  - Sends RSVP invitation transactional emails via Amazon SES (`email_delivery` summary distinguishing SES acceptance from failures; non-blocking).
+- `POST /events/{eventId}/plans/{planVersion}/confirm-email` (Header: `Idempotency-Key: <uuid>`)
+  - Sends Final Seating Plan Confirmation transactional email via Amazon SES.

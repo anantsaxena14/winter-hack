@@ -1,5 +1,8 @@
-# SAM custom builds run inside the Python 3.12 Linux build image.
-build-ApiFunction build-WorkflowPrecheckFunction build-WorkflowPersistFunction:
+# SAM custom builds target Python 3.12 Linux x86_64 wheels.
+build-FirebaseAuthorizerFunction build-ApiFunction:
+	python infrastructure/package_function.py "$(ARTIFACTS_DIR)" --auth
+
+build-WorkflowPrecheckFunction build-WorkflowPersistFunction:
 	python infrastructure/package_function.py "$(ARTIFACTS_DIR)"
 
 build-SolverFunction:

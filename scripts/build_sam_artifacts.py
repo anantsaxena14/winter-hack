@@ -11,10 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / ".aws-sam" / "build"
 
 FUNCTIONS = [
-    ("ApiFunction", False),
-    ("WorkflowPrecheckFunction", False),
-    ("SolverFunction", True),
-    ("WorkflowPersistFunction", False),
+    ("FirebaseAuthorizerFunction", False, True),
+    ("ApiFunction", False, True),
+    ("WorkflowPrecheckFunction", False, False),
+    ("SolverFunction", True, False),
+    ("WorkflowPersistFunction", False, False),
 ]
 
 
@@ -24,12 +25,14 @@ def build_sam_artifacts() -> None:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
 
     package_script = ROOT / "infrastructure" / "package_function.py"
-    for name, include_solver in FUNCTIONS:
+    for name, include_solver, include_auth in FUNCTIONS:
         dest = BUILD_DIR / name
         cmd = [sys.executable, str(package_script), str(dest)]
         if include_solver:
             cmd.append("--solver")
-        print(f"Packaging {name} (solver={include_solver})...")
+        if include_auth:
+            cmd.append("--auth")
+        print(f"Packaging {name} (solver={include_solver}, auth={include_auth})...")
         subprocess.run(cmd, check=True)
 
     shutil.copytree(ROOT / "infrastructure" / "workflows", BUILD_DIR / "workflows")
@@ -38,7 +41,7 @@ def build_sam_artifacts() -> None:
     lines = raw_template.splitlines()
     out_lines: list[str] = []
     current_resource = ""
-    func_names = {name for name, _ in FUNCTIONS}
+    func_names = {name for name, _, _ in FUNCTIONS}
     skip_metadata = False
 
     for line in lines:

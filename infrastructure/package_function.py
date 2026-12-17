@@ -8,12 +8,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stage(destination: Path, solver: bool):
+def stage(destination: Path, solver: bool) -> None:
     for package in ("backend", "solver"):
         for path in (ROOT / package).rglob("*.py"):
             relative = path.relative_to(ROOT)
             if not solver and relative.as_posix() in {
-                "solver/engine.py", "solver/local_search.py", "solver/incremental/reoptimizer.py",
+                "solver/engine.py",
+                "solver/local_search.py",
+                "solver/incremental/reoptimizer.py",
                 "solver/diagnostics/conflict_analyzer.py",
             }:
                 continue
@@ -26,8 +28,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("destination", type=Path)
     parser.add_argument("--solver", action="store_true")
+    parser.add_argument("--auth", action="store_true")
     args = parser.parse_args()
-    requirements = ["-r", str(ROOT / "backend/requirements.txt")]
+    requirements = ["-r", str(ROOT / ("backend/requirements-auth.txt" if args.auth else "backend/requirements.txt"))]
     if args.solver:
         requirements += ["-r", str(ROOT / "solver/requirements.txt")]
     subprocess.run(

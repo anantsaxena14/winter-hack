@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { Badge, Button } from "@/components/Primitives";
-import type { AuthSession } from "@/services/auth";
+import { isFirebaseConfigured, type AuthSession } from "@/services/auth";
 import type { EventDto } from "@/types/api";
 import type { AppRoute } from "@/types/ui";
 
@@ -123,8 +123,8 @@ export function AppShell({
       </div>
 
       <div className="pt-4 border-t border-[var(--color-border)] px-2 space-y-1.5">
-        <Badge tone={session?.mode === "cognito" ? "success" : "sage"} className="w-full justify-center">
-          {session?.mode === "cognito" ? "Cognito Connected" : "Local Dev API"}
+        <Badge tone={isFirebaseConfigured() ? "success" : "sage"} className="w-full justify-center">
+          {isFirebaseConfigured() ? "Firebase Auth" : "Local Dev API"}
         </Badge>
         <p className="text-[11px] text-[var(--color-text-muted)] text-center truncate">
           {session?.email || "Not signed in"}

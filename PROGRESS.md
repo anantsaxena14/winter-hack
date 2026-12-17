@@ -11,12 +11,12 @@
 
 ## Overall Implementation Progress
 
-`[███████████████████░] 97%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18% + Phase 5: 10% + Phase 6: 12% + Phase 7: 12% + Phase 8: 10% + Phase 9: 7% + Phase 10: 5%)*
+`[███████████████████░] 97%` *(Phases 0–9 Core Platform: 77% + Phase 10A: 3% + Phase 10B: 6% + Phase 10C: 6% + Phase 10D: 5%)*
 
-- **Current Phase:** Phase 10 — AWS Deployment and End-to-End Validation *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%)
+- **Current Phase:** Phase 10D — Local Verification, AWS Redeployment & Live E2E Validation *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (4%), Phase 2 (6%), Phase 3 (7%), Phase 4 (15%), Phase 5 (8%), Phase 6 (10%), Phase 7 (10%), Phase 8 (8%), Phase 9 (6%), Phase 10A (3%), Phase 10B (6%), Phase 10C (6%), Phase 10D (5%)
 - **Pending Phases:** Phase 11 (3%)
-- **Next Action:** Obtain user approval before starting **Phase 11 — Documentation and Hackathon Submission**
+- **Next Action:** Obtain user approval to start **Phase 11 — Documentation and Hackathon Submission**
 
 ---
 
@@ -29,7 +29,7 @@
 - [x] Verify service availability in `ap-southeast-2` (CloudFormation, Lambda, Step Functions, DynamoDB, API Gateway v2, Cognito, Amplify, CloudWatch Logs, S3, ECR)
 - [x] Document billing safeguards & temporary session note
 
-### [x] Phase 1 — Architecture and Project Initialization (5%)
+### [x] Phase 1 — Architecture and Project Initialization (4%)
 - [x] Finalize system architecture (`ARCHITECTURE.md`)
 - [x] Document DynamoDB single-table schema and access patterns (`docs/dynamodb-design.md`)
 - [x] Document REST API contracts (`docs/api-contracts.md`)
@@ -39,13 +39,13 @@
 - [x] Configure `.gitignore`, `.env.example`, `pyproject.toml`, and `README.md`
 - [x] Run baseline verification tests (`pytest` and `frontend` production build)
 
-### [x] Phase 2 — UI/UX Foundation (7%)
+### [x] Phase 2 — UI/UX Foundation (6%)
 - [x] Design tokens (warm ivory `#F7F6F0`, muted sage `#657C68`, charcoal green `#29352D`, semantic alerts in `tokens.css`)
 - [x] Typography (`Newsreader` + `Plus Jakarta Sans`), responsive `AppShell` navigation, and hash routing
 - [x] Reusable UI primitives (`Primitives.tsx`), layout-matched skeletons (`Skeletons.tsx`), `JobStageStepper.tsx`, and reduced-motion-safe Motion transitions
 - [x] Representative page layouts for all 10 screens (`Auth`, `Events`, `Dashboard`, `Guests`, `Tables`, `Constraints`, `Planner`, `Results`, `History`, `Settings`)
 
-### [x] Phase 3 — Data Modelling and Constraints (8%)
+### [x] Phase 3 — Data Modelling and Constraints (7%)
 - [x] Define pure solver Pydantic models (`solver/models.py`) and backend domain models (`backend/models/domain.py`)
 - [x] Implement DynamoDB PK/SK/GSI1 key builders, cursor encoding, and Decimal-safe serialization (`backend/repositories/dynamodb_keys.py`)
 - [x] Implement server-side input validation & formula-safe CSV import/export (`backend/validators/input_validator.py`)
@@ -53,19 +53,19 @@
 - [x] Define all 11 hard constraints (`solver/constraints/spec.py`) and normalized soft weights (`solver/objectives/weights.py`)
 - [x] Generate reproducible synthetic datasets (`winter_wedding_400.json`, scaling 25–200, 4 infeasible fixtures, `sample_guests.csv`)
 - [x] Add Phase 3 unit test suite (`tests/unit/test_phase3_models_and_validation.py`)
-### [x] Phase 4 — Core Optimization Engine (18%)
+### [x] Phase 4 — Core Optimization Engine (15%)
 - [x] Implement compatibility pre-pruning & mandatory group domain propagation (`solver/preprocessing/compatibility.py`)
 - [x] Implement constraint-aware greedy baseline (`solver/preprocessing/greedy_baseline.py`)
 - [x] Implement OR-Tools CP-SAT solver with unit grouping, all 11 hard constraints, compact $O(|F| \cdot |T|)$ family cohesion, weighted soft preferences, partial-plan mode, and warm-start hints (`solver/engine.py`)
 - [x] Implement independent post-solve hard-constraint validator & disruption evaluator (`solver/diagnostics/verifier.py`)
 - [x] Benchmark Greedy vs. CP-SAT (hinted vs. unhinted) across 25–400 guests (`tests/benchmarks/benchmark_solver.py`)
 - [x] Add Phase 4 unit & 400-guest verification suite (`tests/unit/test_phase4_solver.py`)
-### [x] Phase 5 — Edge Cases and Infeasibility Handling (10%)
+### [x] Phase 5 — Edge Cases and Infeasibility Handling (8%)
 - [x] Implement deterministic preliminary feasibility checks (`solver/diagnostics/feasibility.py`)
 - [x] Implement CP-SAT assumption-based conflict localization (`solver/diagnostics/conflict_analyzer.py`)
 - [x] Wire preliminary checks, assumption explanations, partial-mode unassigned reasons, and timeout disclaimers into `solver/engine.py`
 - [x] Document and test edge-case matrix (`docs/edge-case-matrix.md`, `tests/edge_cases/test_edge_case_matrix.py`)
-### [x] Phase 6 — AWS Backend and Orchestration (12%)
+### [x] Phase 6 — AWS Backend and Orchestration (10%)
 - [x] Verify Python 3.12 Linux `manylinux_2_27_x86_64` wheel size for `ortools==9.12.4544` + `pydantic==2.14.4` (`210.16 MB` unzipped < `250 MB` Lambda limit)
 - [x] Implement PII-safe CloudWatch JSON logger, restricted CORS, error envelopes, and bounded backoff (`backend/services/observability.py`)
 - [x] Implement DynamoDB + S3 overflow repository & parity in-memory store (`backend/repositories/dynamodb_repo.py`)
@@ -74,31 +74,51 @@
 - [x] Implement API Gateway HTTP API Lambda handler & Step Functions task handler (`backend/handlers/api_handler.py`, `backend/handlers/workflow_handler.py`)
 - [x] Author Step Functions ASL (`infrastructure/workflows/optimization_workflow.asl.json`) and SAM template (`infrastructure/template.yaml`) passing `sam validate --lint`
 - [x] Add Phase 6 integration tests (`tests/integration/test_phase6_backend_and_workflow.py`)
-### [x] Phase 7 — Frontend and Interactive Seating Planner (12%)
+### [x] Phase 7 — Frontend and Interactive Seating Planner (10%)
 - [x] Add local full-stack HTTP server wrapping real backend handlers & async CP-SAT execution (`scripts/local_api.py`) plus partial-merge `PATCH` support
 - [x] Implement typed API client, Cognito/local auth adapter, and TanStack Query polling hooks (`frontend/src/services/api.ts`, `auth.ts`, `hooks/useSeatingApi.ts`)
 - [x] Connect all 10 pages to live backend APIs (`Auth`, `Events`, `Dashboard`, `Guests`, `Tables`, `Constraints`, `Planner`, `Results`, `History`, `Settings`)
 - [x] Implement accessible `@dnd-kit/core` drag-and-drop venue planner with zoom, table repositioning, seat locks, plan diffs, and backend move validation (`frontend/src/pages/PlannerPage.tsx`)
 - [x] Add Phase 7 HTTP end-to-end integration tests (`tests/integration/test_phase7_local_api_and_frontend.py`)
-### [x] Phase 8 — Dynamic RSVP and Incremental Optimization (10%)
+### [x] Phase 8 — Dynamic RSVP and Incremental Optimization (8%)
 - [x] Implement 3-tier localized incremental reoptimization (`TIER_1_LOCALIZED` -> `TIER_2_NEIGHBORHOOD` -> `TIER_3_FULL_FALLBACK`) in `solver/incremental/reoptimizer.py`
 - [x] Add reoptimization stability priority (`stability_multiplier=4`) and merged previous+greedy hints in `solver/engine.py`
 - [x] Wire `solve_incremental` into `OptimizationService` and surface `satisfaction_before`, `reoptimization_tier`, and `change_summary` in `ResultsPage.tsx` & `HistoryPage.tsx`
 - [x] Benchmark Full vs. Incremental on 400-guest late RSVP & capacity-cut scenarios (`tests/benchmarks/benchmark_incremental.py`)
 - [x] Add Phase 8 unit & rollback integration tests (`tests/unit/test_phase8_incremental.py`)
-### [x] Phase 9 — Security, Reliability and Performance Testing (7%)
+### [x] Phase 9 — Security, Reliability and Performance Testing (6%)
 - [x] Add `threading.RLock` thread safety to `InMemoryEventStore` and `cp_model.LinearExpr.weighted_sum` bottleneck optimization in `solver/engine.py`
 - [x] Cap incremental Tier 1/2 time budgets cleanly in `solver/incremental/reoptimizer.py`
 - [x] Run authorization, restricted CORS, concurrency race (6-thread optimistic lock & idempotency), and `botocore.stub.Stubber` DynamoDB tests (`tests/integration/test_phase9_security_and_concurrency.py`)
 - [x] Run static security & frontend accessibility checks (`tests/unit/test_phase9_accessibility_and_security.py`), `pip check`, and `npm audit`
 - [x] Benchmark 25–800 guest scalability (`wedding_800.json`: `800/800` seated with `0` violations in `22.66s` at 20s limit) & update `docs/edge-case-matrix.md`
-### [x] Phase 10 — AWS Deployment and End-to-End Validation (5%)
-- [x] Verify `komal` IAM profile (`arn:aws:iam::136725693644:user/anant`, group `ShaadiProjectTeam`) and `ap-southeast-2` service permissions
-- [x] Create and deploy frontend to AWS Amplify (`d1qb2aqi9nou91` -> `https://main.d1qb2aqi9nou91.amplifyapp.com`, job `SUCCEED`, HTTP `200`)
-- [x] Fix HTTP API stage prefix stripping (`_normalize_path` in `backend/handlers/api_handler.py`), DynamoDB reserved keyword `#d` (`diagnostics` in `backend/repositories/dynamodb_repo.py`), and cross-platform Linux wheel build (`infrastructure/package_function.py` + `scripts/build_sam_artifacts.py`)
-- [x] Deploy updated `shaadi-seating-dev` SAM stack with restricted CORS (`AllowedOrigin=https://main.d1qb2aqi9nou91.amplifyapp.com`)
-- [x] Execute live AWS E2E test (Cognito `USER_PASSWORD_AUTH`, API Gateway `200/401/201/202`, Step Functions `shaadi-optimization-dev`, CP-SAT Solver Lambda Plan v1 `OPTIMAL` + Incremental Plan v2 `FEASIBLE` `100.0%` preserved, CloudWatch log streams verified)
-- [x] Document deployment details, cost controls, and cleanup commands (`docs/aws-deployment.md`)
+### [x] Phase 10A — Architecture Docs, Firebase Project & Amazon SES Setup (3%)
+- [x] Update `ARCHITECTURE.md`, `PROGRESS.md`, `docs/api-contracts.md`, `docs/dynamodb-design.md`, `docs/edge-case-matrix.md`, `docs/aws-deployment.md`, and `.env.example` for Firebase Auth + Amazon SES + Secrets Manager (replacing Cognito)
+- [x] Verify Amazon SES account status in `ap-southeast-2` (`SendingEnabled: true`, `ProductionAccessEnabled: false`, Sandbox 200/day) and Secrets Manager access
+- [x] Register verified sender identity `anantsaxena860@gmail.com` in SES (`VerificationStatus: PENDING` — email verification dispatched to inbox)
+- [x] User clicks SES verification email link & provides Firebase Web config + stores Firebase Admin SDK JSON in Secrets Manager (`shaadi-seating/firebase-admin-dev`)
+### [x] Phase 10B — SES Email Templates, Reliability Layer & Firebase Admin Backend (6%)
+- [x] Implement 8 responsive ivory/sage HTML + plain-text email templates with `html.escape` XSS safety (`backend/services/email_templates.py`)
+- [x] Implement Boto3 SESv2 `EmailService` with idempotency, rate limiting, bounded retries, and non-blocking failures (`backend/services/email_service.py`)
+- [x] Implement `FirebaseAuthService` with lazy AWS Secrets Manager loading and Firebase Admin ID token + reset-link generation (`backend/services/firebase_auth.py`)
+- [x] Add HTTP API v2 Lambda JWT Authorizer (`backend/handlers/authorizer_handler.py`) and DynamoDB organizer/email/rate-limit persistence (`backend/repositories/dynamodb_repo.py`)
+- [x] Implement `/auth/me`, `/auth/onboarding/complete` (`ONBOARDING_REQUIRED` backend gate), enumeration-safe `/auth/forgot-password`, `/auth/password-changed-notify`, `/invitations/send`, and `/plans/{v}/confirm-email` (`backend/handlers/api_handler.py`, `backend/services/optimization_service.py`)
+- [x] Replace Cognito in `infrastructure/template.yaml` with `FirebaseJwtAuthorizer` + Secrets Manager + SES permissions (`sam validate --lint` passed)
+- [x] Add and pass Phase 10B unit/integration tests (`tests/unit/test_phase10b_auth_and_email.py`: `60 passed in 7.27s`)
+### [x] Phase 10C — Frontend Firebase Auth, Onboarding & Password Recovery UI (6%)
+- [x] Install modular `firebase` Web SDK (`0` npm vulnerabilities)
+- [x] Implement Firebase Auth service (`frontend/src/services/auth.ts`) supporting Google Sign-In (`signInWithPopup` + redirect fallback), Email/Password login, `linkWithCredential` onboarding on single UID, `browserLocalPersistence` / `browserSessionPersistence`, `onIdTokenChanged` auto-refresh, and custom `oobCode` password reset
+- [x] Update API client (`frontend/src/services/api.ts`) for automatic fresh Firebase ID token injection + SES invitation/confirmation methods
+- [x] Build all 7 calm ivory/sage auth screens (`AuthPage.tsx`): Login, Google-only Register, First-Time Create Password with live strength checklist, Forgot Password, Reset Password (with Skeleton verification + expired/used link handling), Password Reset Successful, and Error States
+- [x] Enforce onboarding-required route protection in `App.tsx` and update `AppShell.tsx` Firebase status badge
+- [x] Pass `npm run typecheck`, `npm run build` (`2068` modules), `npm audit` (`0` vulnerabilities), and `pytest` (`61 passed in 8.85s`)
+### [x] Phase 10D — Local Verification, AWS Redeployment & Live E2E Validation (5%)
+- [x] Run local full-stack E2E browser verification (`http://127.0.0.1:5173/` -> `local_api.py`, 400-guest CP-SAT solve `0` violations, Firebase Auth UI checks, `0` console/network errors)
+- [x] Configure Firebase project `btms-88ec2` (Google + Email/Password enabled, `main.d1qb2aqi9nou91.amplifyapp.com`, `localhost`, `127.0.0.1` authorized), store Admin SDK key in Secrets Manager (`shaadi-seating/firebase-admin-dev-iClOyb`), and verify SES sender `anantsaxena860@gmail.com` (`Status: SUCCESS`)
+- [x] Verify live Secrets Manager + Amazon SES email send (`ACCEPTED_BY_SES`, `010801a2853366b0-...`)
+- [x] Fix API Gateway Lambda Authorizer invoke permission (`FirebaseAuthorizerInvokePermission`) & DynamoDB `begins_with(#s, :fail)` syntax, then deploy SAM (`shaadi-seating-dev`) and Amplify (`jobId: 4`, `SUCCEED`)
+- [x] Execute live AWS E2E validation (`GET /health 200`, `401` unauth, `/auth/forgot-password 200`, password-only `403 ONBOARDING_REQUIRED`, Google onboarding `200`, Step Functions CP-SAT `OPTIMAL` `0` violations, live Lambda -> SES `ACCEPTED_BY_SES`, CloudWatch log streams verified)
+- [x] Pass full `pytest` suite (`61 passed in 17.25s`) and `tsc --noEmit` (`0` errors) and push cleanly to GitHub `origin/main`
 ### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
 
 ---
@@ -125,8 +145,12 @@
 | Phase 9 | Dependency security audits | `pip check` & `npm audit` | **0 broken Python reqs; 0 npm vulnerabilities** |
 | Phase 9 | Scalability benchmark (25–800 guests) | `tests/benchmarks/benchmark_solver.py` + 20s 800-guest check | **400/400 `69.31%` (`10.48s`, `13.1 MB`); 800/800 `66.1%` (`22.66s`, `0` violations)** |
 | Phase 9 | Full test suite (unit, integration, edge cases, security, concurrency) | `.\.venv\Scripts\pytest.exe -v` | **40 passed in 14.32s** |
-| Phase 10 | Live AWS E2E (`Cognito -> API GW -> SFN -> CP-SAT -> DynamoDB`) | `verify_aws_e2e.py` (profile `komal`, `ap-southeast-2`) | **Passed (`GET /health 200`, `401` unauth, Plan v1 `OPTIMAL`, Plan v2 `FEASIBLE` `100.0%` preserved, CloudWatch streams verified)** |
-| Phase 10 | Full test suite after AWS fixes | `.\.venv\Scripts\pytest.exe -v` | **57 passed in 6.91s** |
+| Phase 10 (Legacy Cognito Baseline) | Live AWS E2E (`Cognito -> API GW -> SFN -> CP-SAT -> DynamoDB`) | `verify_aws_e2e.py` (profile `komal`, `ap-southeast-2`) | **Passed (`GET /health 200`, `401` unauth, Plan v1 `OPTIMAL`, Plan v2 `FEASIBLE` `100.0%` preserved, CloudWatch streams verified)** |
+| Phase 10 (Legacy Cognito Baseline) | Full test suite + Amplify `jobId: 2` browser check | `.\.venv\Scripts\pytest.exe -v` & Amplify reload | **57 passed in 6.91s; Amplify `200 OK`, zero console errors** |
+| Phase 10A | SES `ap-southeast-2` & Secrets Manager setup | `aws sesv2 create-email-identity` & `get-account` | **Sender `anantsaxena860@gmail.com` registered (`PENDING` verification); Sandbox `200/day` confirmed** |
+| Phase 10B | Full Python suite (incl. 8 email templates, SES Stubber, Firebase auth guard) + `pip check` + `sam validate --lint` | `.\.venv\Scripts\pytest.exe -v` | **60 passed in 7.27s; `pip check` clean; valid SAM template** |
+| Phase 10C | Frontend TypeScript, Vite build, `npm audit`, and full `pytest` suite | `npm run typecheck && npm run build && npm audit` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2068 modules (`4.81s`); 0 npm vulnerabilities; 61 passed in 8.85s** |
+| Phase 10D | Local browser E2E (`127.0.0.1:5173`) + Live AWS E2E (`Firebase -> API GW -> Authorizer -> Secrets Manager -> SFN -> DynamoDB -> SES`) + final `pytest` | `verify_aws_firebase_e2e.py` & `.\.venv\Scripts\pytest.exe -v` | **Live AWS `OPTIMAL` `0` violations, `403 ONBOARDING_REQUIRED` verified, SES `ACCEPTED_BY_SES` verified, `61 passed in 17.25s`** |
 
 ---
 

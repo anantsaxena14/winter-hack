@@ -69,10 +69,25 @@ Documented per Section 10. All solver/model edge cases below are backed by autom
 
 | Case | Input | Expected Behavior | Actual Behavior | Status | Limitations |
 | --- | --- | --- | --- | --- | --- |
-| Unauthorized / missing JWT | Protected API call without Cognito `sub` | `401 UNAUTHORIZED` | All 7 tested endpoints returned `401` | Pass | Cognito token signature verified by API Gateway in AWS |
+| Unauthorized / missing JWT | Protected API call without verified Firebase ID token | `401 UNAUTHORIZED` | Verified locally; AWS Firebase Admin authorizer scheduled in Phase 10B | Pass | Migrating from Cognito to Firebase Admin SDK |
 | Cross-organizer access | `org-bob` accesses `org-alice`'s event/job | `403 FORBIDDEN` | All 6 cross-tenant actions returned `403` | Pass | None |
 | Concurrent organizer updates | 6 threads `PATCH` same `expected_event_version` | 1 succeeds (`200`), 5 fail (`409 CONFLICT`) | Observed `[200 x1, 409 x5]` & Botocore `Stubber` `ConditionalCheckFailedException` | Pass | Client retries after refresh |
 | Stale mid-solve mutations | Event mutated while job runs | `verify_persist` marks job `STALE`, no overwrite | Job transitioned to `STALE`, accepted plan untouched | Pass | Requires organizer re-run |
 | DynamoDB throttling | Transient `ThrottlingException` in `with_backoff` | Bounded retry with backoff succeeds | Retried 3 times and returned `"ok"` | Pass | Max 4 attempts before raising |
 | Workflow failure / Lambda timeout | Step Functions catches error -> `mark_failed` | Job marked `FAILED` cleanly | Job status transitioned to `FAILED` | Pass | Timeout cap configured at 55–60s in SAM |
 | Payload limit & malformed JSON | `> 512 KB` body / invalid JSON | `413` / `400` clean error envelope | Returned `413` and `400` with restricted CORS | Pass | None |
+
+---
+
+## 7. Authentication, Onboarding & Transactional Email Edge Cases (Verified in Phases 10B–10D)
+
+| Case | Input | Expected Behavior | Status | Notes / Verification |
+| --- | --- | --- | --- | --- |
+| Standalone email/password signup attempt | Firebase user created with `password` provider only (no verified Google onboarding) | Blocked at both UI (no signup form) and backend (`403 ONBOARDING_REQUIRED`) | Pass | Verified in `test_phase10b` + live AWS E2E (`403 ONBOARDING_REQUIRED`) |
+| Incomplete Google onboarding resumed | User authenticates via Google, closes tab before Create Password, signs in again | Backend reports `onboarding_completed=false`; UI resumes Create Password screen | Pass | Verified in `test_phase10b`, `App.tsx`, and live AWS `/auth/me` |
+| Existing onboarded Google user signs in | User with `google.com` + `password` linked and `onboarding_completed=true` | Logs directly into Dashboard without second password prompt | Pass | Verified in `test_phase10b` and `AuthPage.tsx` |
+| Password reset link expired / invalid / used | User opens stale or tampered `oobCode` reset URL | Graceful error state explaining cause + link back to Forgot Password | Pass | Uses Firebase `verifyPasswordResetCode` + friendly error mapper |
+| Password reset email enumeration & rate limit | Unknown email or repeated `/auth/forgot-password` requests | Always returns generic `200` message; throttles excessive requests without logging links | Pass | Verified in `test_phase10b` + live AWS `/auth/forgot-password` (`200`) |
+| Amazon SES failure or Sandbox unverified recipient | SES throws `MessageRejected` / `Throttling` during signup or optimization | Core onboarding / solver completes; failure logged safely without PII; UI shows warning | Pass | Verified in `test_phase10b` + live AWS onboarding (`welcome_email=FAILED` non-blocking) |
+| Malicious HTML in guest/event fields | Event or guest name contains `<script>` or HTML tags | Escaped (`html.escape`) in all HTML email templates | Pass | Verified across all 8 templates in `test_phase10b` |
+| Duplicate email send retry | Duplicate webhook/API retry with same idempotency key | Duplicate SES send skipped via conditional DynamoDB email record (`begins_with`) | Pass | Verified in `test_phase10b` + live AWS DynamoDB & SES |

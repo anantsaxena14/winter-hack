@@ -13,7 +13,7 @@ import {
 import { AppShell } from "@/layouts/AppShell";
 import { AuthPage } from "@/pages/AuthPage";
 import { DashboardPage } from "@/pages/DashboardPage";
-import { getSavedSession, type AuthSession } from "@/services/auth";
+import { getSavedSession, subscribeToAuthSession, type AuthSession } from "@/services/auth";
 import type { PlanMode } from "@/types/api";
 import type { AppRoute } from "@/types/ui";
 
@@ -36,6 +36,7 @@ const queryClient = new QueryClient({
 
 const VALID_ROUTES: AppRoute[] = [
   "auth",
+  "reset-password",
   "events",
   "dashboard",
   "guests",
@@ -47,20 +48,34 @@ const VALID_ROUTES: AppRoute[] = [
   "settings",
 ];
 
-function getInitialRoute(hasSession: boolean): AppRoute {
-  if (!hasSession) return "auth";
-  const hash = window.location.hash.replace("#", "") as AppRoute;
-  return VALID_ROUTES.includes(hash) ? hash : "dashboard";
+function extractResetOobCode(): string | null {
+  const search = new URLSearchParams(window.location.search);
+  if (search.get("oobCode")) return search.get("oobCode");
+  const hashParts = window.location.hash.split("?");
+  if (hashParts[1]) {
+    const hashQuery = new URLSearchParams(hashParts[1]);
+    return hashQuery.get("oobCode");
+  }
+  return null;
+}
+
+function getInitialRoute(session: AuthSession | null): AppRoute {
+  if (extractResetOobCode()) return "reset-password";
+  if (!session || session.needsPasswordSetup || !session.onboardingCompleted) return "auth";
+  const hashBase = window.location.hash.replace("#", "").split("?")[0] as AppRoute;
+  return VALID_ROUTES.includes(hashBase) ? hashBase : "dashboard";
 }
 
 function SeatingAppContent() {
   const [session, setSession] = useState<AuthSession | null>(() => getSavedSession());
-  const [route, setRoute] = useState<AppRoute>(() => getInitialRoute(Boolean(getSavedSession())));
+  const [resetOobCode, setResetOobCode] = useState<string | null>(() => extractResetOobCode());
+  const [route, setRoute] = useState<AppRoute>(() => getInitialRoute(getSavedSession()));
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [showSkeletons, setShowSkeletons] = useState<boolean>(false);
 
-  const { data: events = [], isError: eventsError } = useEvents(Boolean(session));
+  const isOnboarded = Boolean(session && session.onboardingCompleted && !session.needsPasswordSetup);
+  const { data: events = [], isError: eventsError } = useEvents(isOnboarded);
   const activeEventId =
     selectedEventId && events.some((e) => e.event_id === selectedEventId)
       ? selectedEventId
@@ -87,12 +102,29 @@ function SeatingAppContent() {
   }, [activeJob?.job_id, activeJob?.status]);
 
   const navigate = (nextRoute: AppRoute) => {
+    if (!isOnboarded && nextRoute !== "auth" && nextRoute !== "reset-password") {
+      setRoute("auth");
+      window.location.hash = "auth";
+      return;
+    }
     setRoute(nextRoute);
     window.location.hash = nextRoute;
   };
 
   useEffect(() => {
-    const onHashChange = () => setRoute(getInitialRoute(Boolean(session)));
+    return subscribeToAuthSession((nextSess) => {
+      setSession(nextSess);
+      if (nextSess?.needsPasswordSetup) {
+        setRoute("auth");
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setResetOobCode(extractResetOobCode());
+      setRoute(getInitialRoute(session));
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [session]);
@@ -130,28 +162,47 @@ function SeatingAppContent() {
       ["QUEUED", "VALIDATING", "PRECHECK", "SOLVING", "VERIFYING"].includes(activeJob.status)
   );
 
+  const clearResetParams = () => {
+    setResetOobCode(null);
+    window.history.replaceState({}, document.title, window.location.pathname + "#auth");
+  };
+
   const renderPage = () => {
-    if (!session && route !== "auth") {
-      return (
-        <AuthPage
-          session={null}
-          onAuthenticated={(s) => {
-            setSession(s);
-            navigate("dashboard");
-          }}
-          onSignedOut={() => setSession(null)}
-        />
-      );
+    if (!isOnboarded || route === "auth" || route === "reset-password") {
+      if (route !== "auth" && route !== "reset-password" && !isOnboarded) {
+        return (
+          <AuthPage
+            session={session}
+            resetOobCode={resetOobCode}
+            onClearResetParams={clearResetParams}
+            onAuthenticated={(s) => {
+              setSession(s);
+              if (s.onboardingCompleted && !s.needsPasswordSetup) {
+                navigate("dashboard");
+              }
+            }}
+            onSignedOut={() => {
+              setSession(null);
+              setSelectedEventId(null);
+            }}
+          />
+        );
+      }
     }
 
     switch (route) {
       case "auth":
+      case "reset-password":
         return (
           <AuthPage
             session={session}
+            resetOobCode={resetOobCode}
+            onClearResetParams={clearResetParams}
             onAuthenticated={(s) => {
               setSession(s);
-              navigate("dashboard");
+              if (s.onboardingCompleted && !s.needsPasswordSetup) {
+                navigate("dashboard");
+              }
             }}
             onSignedOut={() => {
               setSession(null);

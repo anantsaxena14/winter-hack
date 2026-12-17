@@ -167,3 +167,35 @@ export interface ValidateMoveResponse {
   violations: string[];
   satisfaction_score?: number;
 }
+
+export interface EmailDeliveryDto {
+  status: "ACCEPTED_BY_SES" | "SKIPPED_DUPLICATE" | "RATE_LIMITED" | "DISABLED" | "FAILED";
+  template_name: string;
+  ses_message_id: string | null;
+  note: string;
+}
+
+export interface AuthMeDto {
+  firebase_uid: string;
+  email: string;
+  display_name: string;
+  photo_url?: string | null;
+  email_verified: boolean;
+  auth_providers: string[];
+  onboarding_completed: boolean;
+  needs_password_setup: boolean;
+  eligible: boolean;
+  blocked_reason?: string;
+}
+
+export interface OnboardingCompleteResponse {
+  profile: {
+    organizer_id: string;
+    email: string;
+    display_name: string;
+    photo_url?: string | null;
+    auth_providers: string[];
+    onboarding_completed: boolean;
+  };
+  welcome_email: EmailDeliveryDto;
+}

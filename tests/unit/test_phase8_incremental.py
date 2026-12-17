@@ -112,23 +112,41 @@ def test_table_outage_only_relocates_impacted_table_when_spare_capacity_exists()
 
 def test_api_incremental_preview_accept_and_rollback() -> None:
     store = InMemoryEventStore()
+    from backend.models.domain import Organizer
+    from backend.services.email_service import EmailService
+
+    store.upsert_organizer(
+        Organizer(
+            organizer_id="org-1",
+            email="org-1@example.com",
+            display_name="Org 1",
+            auth_providers=["google.com", "password"],
+            onboarding_completed=True,
+        )
+    )
     launched: list[dict[str, Any]] = []
+    no_email = EmailService(store=store, sender_email="")
     opt_svc = OptimizationService(
         store,
         workflow_starter=lambda arn, p: launched.append(p) or "arn:exec",
         state_machine_arn="arn:sm",
+        email_service=no_email,
     )
 
     def req(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> dict:
         resp = handle_api_request(
             {
                 "rawPath": path,
-                "requestContext": {"http": {"method": method, "path": path}, "authorizer": {"jwt": {"claims": {"sub": "org-1"}}}},
+                "requestContext": {
+                    "http": {"method": method, "path": path},
+                    "authorizer": {"lambda": {"firebase_uid": "org-1", "email": "org-1@example.com", "email_verified": "true", "providers": "google.com,password"}},
+                },
                 "headers": headers or {},
                 "body": json.dumps(body) if body is not None else "",
             },
             store=store,
             opt_service=opt_svc,
+            email_service=no_email,
         )
         return resp
 

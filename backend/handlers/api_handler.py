@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
+import re
 from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
 
-from backend.models.domain import PlanMode
+from backend.models.domain import Organizer, PlanMode, utc_now
 from backend.repositories.dynamodb_repo import (
     ConflictError,
     DynamoEventStore,
@@ -17,7 +20,9 @@ from backend.repositories.dynamodb_repo import (
     NotFoundError,
     ValidationError,
 )
+from backend.services.email_service import EmailService
 from backend.services.event_service import EventService
+from backend.services.firebase_auth import FirebaseAuthError, FirebaseAuthService, VerifiedFirebaseUser
 from backend.services.observability import (
     MAX_REQUEST_BODY_BYTES,
     error_response,
@@ -30,6 +35,9 @@ from backend.services.optimization_service import OptimizationService
 StoreType = DynamoEventStore | InMemoryEventStore
 
 _DEFAULT_STORE: StoreType | None = None
+_DEFAULT_FIREBASE: FirebaseAuthService | None = None
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_GENERIC_RESET_MSG = "If an eligible account exists for this email address, a password reset link will be sent."
 
 
 def _get_store() -> StoreType:
@@ -39,13 +47,58 @@ def _get_store() -> StoreType:
     return _DEFAULT_STORE
 
 
-def _extract_organizer_id(event: dict[str, Any]) -> str | None:
+def _get_firebase_auth() -> FirebaseAuthService:
+    global _DEFAULT_FIREBASE
+    if _DEFAULT_FIREBASE is None:
+        _DEFAULT_FIREBASE = FirebaseAuthService()
+    return _DEFAULT_FIREBASE
+
+
+def _extract_verified_caller(
+    event: dict[str, Any],
+    firebase_auth: FirebaseAuthService | None = None,
+) -> VerifiedFirebaseUser | None:
     rc = event.get("requestContext") or {}
     authorizer = rc.get("authorizer") or {}
-    jwt = authorizer.get("jwt") or {}
-    claims = jwt.get("claims") or {}
-    sub = claims.get("sub")
-    return str(sub) if sub else None
+    lam = authorizer.get("lambda") or {}
+    if lam.get("firebase_uid"):
+        providers_raw = str(lam.get("providers") or "")
+        providers = [p.strip() for p in providers_raw.split(",") if p.strip()]
+        return VerifiedFirebaseUser(
+            uid=str(lam["firebase_uid"]),
+            email=str(lam.get("email") or "").lower(),
+            email_verified=str(lam.get("email_verified", "true")).lower() == "true",
+            display_name=str(lam.get("display_name") or "Organizer"),
+            photo_url=str(lam["photo_url"]) if lam.get("photo_url") else None,
+            sign_in_provider=str(lam.get("sign_in_provider") or (providers[0] if providers else "google.com")),
+            providers=providers or ["google.com", "password"],
+        )
+
+    auth_header = _get_header(event, "authorization")
+    if not auth_header:
+        return None
+    parts = auth_header.strip().split(" ", 1)
+    token = parts[1].strip() if len(parts) == 2 and parts[0].lower() == "bearer" else auth_header.strip()
+    if not token:
+        return None
+
+    if os.getenv("ALLOW_LOCAL_DEV_AUTH", "").lower() == "true" and token.startswith("local:"):
+        uid = token.split(":", 1)[1].strip() or "local-organizer"
+        return VerifiedFirebaseUser(
+            uid=uid,
+            email="organizer@local.dev",
+            email_verified=True,
+            display_name="Local Organizer",
+            photo_url=None,
+            sign_in_provider="google.com",
+            providers=["google.com", "password"],
+        )
+
+    svc = firebase_auth or _get_firebase_auth()
+    try:
+        return svc.verify_id_token(token)
+    except (FirebaseAuthError, RuntimeError):
+        return None
 
 
 def _get_header(event: dict[str, Any], name: str) -> str | None:
@@ -91,8 +144,10 @@ def handle_api_request(
     event: dict[str, Any],
     store: StoreType | None = None,
     opt_service: OptimizationService | None = None,
+    firebase_auth: FirebaseAuthService | None = None,
+    email_service: EmailService | None = None,
 ) -> dict[str, Any]:
-    """Route API Gateway HTTP API v2 event with strict Cognito JWT ownership checks."""
+    """Route API Gateway HTTP API v2 event with Firebase auth, Google onboarding guard & SES emails."""
     origin = _get_header(event, "origin")
     rc = event.get("requestContext") or {}
     http_info = rc.get("http") or {}
@@ -106,17 +161,189 @@ def handle_api_request(
     if method == "GET" and path == "/health":
         return json_response(200, {"status": "ok", "version": "1.0.0"}, origin=origin)
 
-    organizer_id = _extract_organizer_id(event)
-    if not organizer_id:
-        return error_response(401, "UNAUTHORIZED", "Valid Cognito JWT sub claim is required.", origin=origin)
-
     active_store = store or _get_store()
+    email_svc = email_service or EmailService(store=active_store)
+    fb_svc = firebase_auth
+
+    # Public enumeration-safe password recovery request
+    if method == "POST" and path == "/auth/forgot-password":
+        try:
+            body = _parse_body(event)
+            target_email = str(body.get("email") or "").strip().lower()
+            if not target_email or len(target_email) > 254 or not _EMAIL_RE.match(target_email):
+                return error_response(400, "VALIDATION_ERROR", "Please enter a valid email address.", origin=origin)
+        except OverflowError as exc:
+            return error_response(413, "PAYLOAD_TOO_LARGE", str(exc), origin=origin)
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            return error_response(400, "VALIDATION_ERROR", str(exc), origin=origin)
+
+        email_hash = hashlib.sha256(target_email.encode("utf-8")).hexdigest()[:16]
+        idem_hdr = _get_header(event, "Idempotency-Key")
+        if idem_hdr and not active_store.claim_email_idempotency(f"forgot:{email_hash}:{idem_hdr.strip()}", "password_reset", ttl_seconds=600):
+            return json_response(200, {"message": _GENERIC_RESET_MSG}, origin=origin)
+
+        if active_store.consume_rate_limit("forgot_password", email_hash, max_requests=5, window_seconds=900):
+            try:
+                auth_client = fb_svc or _get_firebase_auth()
+                generated = auth_client.generate_password_reset_link(
+                    target_email,
+                    continue_url=f"{email_svc.app_base_url}/#reset-password",
+                )
+                if generated:
+                    reset_link, uid = generated
+                    org = active_store.get_organizer(uid)
+                    if org and org.onboarding_completed:
+                        email_svc.send_transactional(
+                            to_email=target_email,
+                            template_name="password_reset",
+                            context={"reset_link": reset_link},
+                            rate_limit_scope="ses_password_reset",
+                            rate_limit_max=5,
+                            rate_limit_window_seconds=900,
+                        )
+            except Exception as exc:
+                log_event("warning", "forgot_password_suppressed", error_type=type(exc).__name__)
+        return json_response(200, {"message": _GENERIC_RESET_MSG}, origin=origin)
+
+    caller = _extract_verified_caller(event, fb_svc)
+    if not caller or not caller.uid:
+        return error_response(401, "UNAUTHORIZED", "Valid Firebase authentication token is required.", origin=origin)
+    if not caller.email_verified:
+        return error_response(403, "EMAIL_NOT_VERIFIED", "A verified email address is required.", origin=origin)
+
+    organizer_id = caller.uid
     ev_svc = EventService(active_store)
-    op_svc = opt_service or OptimizationService(active_store)
+    op_svc = opt_service or OptimizationService(active_store, email_service=email_svc)
     query = event.get("queryStringParameters") or {}
 
     try:
         segments = [s for s in path.strip("/").split("/") if s]
+
+        # /auth/me (inspect Google verification + password onboarding state)
+        if segments == ["auth", "me"] and method == "GET":
+            record = caller
+            if fb_svc is not None or os.getenv("FIREBASE_SECRET_ARN") or os.getenv("FIREBASE_CREDENTIALS_FILE"):
+                try:
+                    record = (fb_svc or _get_firebase_auth()).get_user_record(caller.uid)
+                except FirebaseAuthError:
+                    record = caller
+            providers = list(record.providers)
+            org = active_store.get_organizer(caller.uid)
+            has_google = "google.com" in providers
+            has_password = "password" in providers
+            eligible = has_google or bool(org and org.onboarding_completed)
+
+            if not eligible:
+                return json_response(
+                    200,
+                    {
+                        "firebase_uid": record.uid,
+                        "email": record.email,
+                        "display_name": record.display_name,
+                        "photo_url": record.photo_url,
+                        "email_verified": record.email_verified,
+                        "auth_providers": providers,
+                        "onboarding_completed": False,
+                        "needs_password_setup": False,
+                        "eligible": False,
+                        "blocked_reason": "Registration is only allowed via Google Sign-In.",
+                    },
+                    origin=origin,
+                )
+
+            if org is None:
+                org = active_store.upsert_organizer(
+                    Organizer(
+                        organizer_id=record.uid,
+                        email=record.email,
+                        display_name=record.display_name,
+                        photo_url=record.photo_url,
+                        auth_providers=providers,
+                        onboarding_completed=False,
+                    )
+                )
+            needs_pw = not org.onboarding_completed or not has_password
+            return json_response(
+                200,
+                {
+                    "firebase_uid": record.uid,
+                    "email": org.email,
+                    "display_name": org.display_name,
+                    "photo_url": org.photo_url,
+                    "email_verified": record.email_verified,
+                    "auth_providers": providers,
+                    "onboarding_completed": bool(org.onboarding_completed and has_password),
+                    "needs_password_setup": needs_pw,
+                    "eligible": True,
+                },
+                origin=origin,
+            )
+
+        # /auth/onboarding/complete
+        if segments == ["auth", "onboarding", "complete"] and method == "POST":
+            record = caller
+            if fb_svc is not None or os.getenv("FIREBASE_SECRET_ARN") or os.getenv("FIREBASE_CREDENTIALS_FILE"):
+                record = (fb_svc or _get_firebase_auth()).get_user_record(caller.uid)
+            if "google.com" not in record.providers:
+                return error_response(403, "GOOGLE_REGISTRATION_REQUIRED", "Registration must be completed through verified Google Sign-In.", origin=origin)
+            if "password" not in record.providers:
+                return error_response(400, "PASSWORD_NOT_LINKED", "Please link an email/password credential to your Google account first.", origin=origin)
+
+            existing = active_store.get_organizer(record.uid)
+            now = utc_now()
+            profile = Organizer(
+                organizer_id=record.uid,
+                email=record.email,
+                display_name=record.display_name,
+                photo_url=record.photo_url,
+                auth_providers=record.providers,
+                onboarding_completed=True,
+                password_configured_at=(existing.password_configured_at if existing and existing.password_configured_at else now),
+                welcome_email_sent_at=(existing.welcome_email_sent_at if existing else None),
+                created_at=(existing.created_at if existing else now),
+                updated_at=now,
+            )
+            saved_org = active_store.upsert_organizer(profile)
+            delivery = email_svc.send_transactional(
+                to_email=saved_org.email,
+                template_name="welcome",
+                context={"organizer_name": saved_org.display_name, "email": saved_org.email},
+                idempotency_key=f"welcome:{saved_org.organizer_id}",
+                rate_limit_scope="welcome_email",
+                rate_limit_max=5,
+            )
+            if delivery.status == "ACCEPTED_BY_SES" and saved_org.welcome_email_sent_at is None:
+                saved_org.welcome_email_sent_at = utc_now()
+                saved_org = active_store.upsert_organizer(saved_org)
+            return json_response(
+                200,
+                {"profile": saved_org.model_dump(mode="json"), "welcome_email": delivery.to_dict()},
+                origin=origin,
+            )
+
+        # /auth/password-changed-notify
+        if segments == ["auth", "password-changed-notify"] and method == "POST":
+            org = active_store.get_organizer(organizer_id)
+            if not org or not org.onboarding_completed:
+                return error_response(403, "ONBOARDING_REQUIRED", "Complete Google onboarding first.", origin=origin)
+            delivery = email_svc.send_transactional(
+                to_email=org.email,
+                template_name="password_changed",
+                context={"organizer_name": org.display_name},
+                rate_limit_scope="password_changed",
+                rate_limit_max=5,
+            )
+            return json_response(200, {"email_delivery": delivery.to_dict()}, origin=origin)
+
+        # Enforce verified Google + password onboarding on ALL application routes
+        org_profile = active_store.get_organizer(organizer_id)
+        if not org_profile or not org_profile.onboarding_completed:
+            return error_response(
+                403,
+                "ONBOARDING_REQUIRED",
+                "Access restricted until Google Sign-In and password onboarding are completed.",
+                origin=origin,
+            )
 
         # /events
         if segments == ["events"]:
@@ -126,6 +353,19 @@ def handle_api_request(
             if method == "POST":
                 body = _parse_body(event)
                 created = ev_svc.create_event(organizer_id, body)
+                email_svc.send_transactional(
+                    to_email=org_profile.email,
+                    template_name="event_created",
+                    context={
+                        "event_name": created.name,
+                        "event_date": created.event_date,
+                        "venue": created.venue,
+                        "target_capacity": created.target_capacity,
+                    },
+                    idempotency_key=f"ev-created:{created.event_id}",
+                    rate_limit_scope="event_notify",
+                    rate_limit_max=30,
+                )
                 return json_response(201, created.model_dump(mode="json"), origin=origin)
 
         # /jobs/{jobId}
@@ -259,6 +499,24 @@ def handle_api_request(
                         {"event": ev.model_dump(mode="json"), "plan": plan.model_dump(mode="json")},
                         origin=origin,
                     )
+                if len(segments) == 5 and segments[4] == "confirm-email" and method == "POST":
+                    ev = active_store.get_event(event_id, organizer_id=organizer_id)
+                    plan = active_store.get_plan(event_id, int(segments[3]))
+                    idem_hdr = _get_header(event, "Idempotency-Key") or f"{event_id}-{plan.plan_version}"
+                    delivery = email_svc.send_transactional(
+                        to_email=org_profile.email,
+                        template_name="final_plan_confirmation",
+                        context={
+                            "event_name": ev.name,
+                            "plan_version": plan.plan_version,
+                            "confirmed_count": len(plan.assignments),
+                            "satisfaction_score": round(plan.satisfaction_score, 1),
+                        },
+                        idempotency_key=f"plan-confirm-manual:{event_id}:{plan.plan_version}:{idem_hdr}",
+                        rate_limit_scope="event_notify",
+                        rate_limit_max=20,
+                    )
+                    return json_response(200, {"email_delivery": delivery.to_dict()}, origin=origin)
                 if len(segments) == 5 and segments[3] == "active" and method == "POST":
                     body = _parse_body(event)
                     if segments[4] == "validate-move":
@@ -275,6 +533,50 @@ def handle_api_request(
                             lock_guest=body.get("lock_guest"),
                         )
                         return json_response(200, plan.model_dump(mode="json"), origin=origin)
+
+            if sub == "invitations" and len(segments) == 4 and segments[3] == "send" and method == "POST":
+                ev = active_store.get_event(event_id, organizer_id=organizer_id)
+                body = _parse_body(event)
+                idem_hdr = _get_header(event, "Idempotency-Key") or "default"
+                raw_recipients = body.get("recipients")
+                if not isinstance(raw_recipients, list) or not raw_recipients:
+                    guests = active_store.list_all_guests(event_id)
+                    raw_recipients = [
+                        {"email": g.email, "guest_name": g.name}
+                        for g in guests
+                        if g.email and g.rsvp_status.value != "CANCELLED"
+                    ]
+                results: list[dict[str, Any]] = []
+                for item in raw_recipients[:100]:
+                    if not isinstance(item, dict) or not item.get("email"):
+                        continue
+                    addr = str(item["email"]).strip()
+                    gname = str(item.get("guest_name") or "Guest")
+                    rhash = hashlib.sha256(addr.lower().encode("utf-8")).hexdigest()[:12]
+                    res = email_svc.send_transactional(
+                        to_email=addr,
+                        template_name="rsvp_invitation",
+                        context={
+                            "guest_name": gname,
+                            "event_name": ev.name,
+                            "event_date": ev.event_date,
+                            "venue": ev.venue,
+                        },
+                        idempotency_key=f"invite:{event_id}:{idem_hdr}:{rhash}",
+                        rate_limit_scope="rsvp_invite",
+                        rate_limit_max=20,
+                    )
+                    results.append(res.to_dict())
+                return json_response(
+                    200,
+                    {
+                        "accepted": sum(1 for r in results if r["status"] == "ACCEPTED_BY_SES"),
+                        "skipped": sum(1 for r in results if r["status"] == "SKIPPED_DUPLICATE"),
+                        "failed": sum(1 for r in results if r["status"] in {"FAILED", "RATE_LIMITED", "DISABLED"}),
+                        "results": results,
+                    },
+                    origin=origin,
+                )
 
         return error_response(404, "NOT_FOUND", f"Route {method} {path} not found.", origin=origin)
 

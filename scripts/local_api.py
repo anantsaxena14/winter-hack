@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+os.environ.setdefault("ALLOW_LOCAL_DEV_AUTH", "true")
+os.environ.setdefault("EMAIL_ENABLED", "false")
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -19,13 +21,22 @@ if str(ROOT) not in sys.path:
 
 from backend.handlers.api_handler import handle_api_request
 from backend.handlers.workflow_handler import handle_workflow_step
-from backend.models.domain import Event
+from backend.models.domain import Event, Organizer
 from backend.repositories.dynamodb_repo import InMemoryEventStore
 from backend.services.optimization_service import OptimizationService
 from solver.models import SolverProblem
 
 STORE = InMemoryEventStore()
 LOCAL_ORG_ID = "local-organizer"
+STORE.upsert_organizer(
+    Organizer(
+        organizer_id=LOCAL_ORG_ID,
+        email="organizer@local.dev",
+        display_name="Local Organizer",
+        auth_providers=["google.com", "password"],
+        onboarding_completed=True,
+    )
+)
 
 
 def _seed_synthetic_event(event_id: str, name: str, date: str, venue: str, json_path: Path) -> None:
@@ -98,7 +109,18 @@ class LocalApiHandler(BaseHTTPRequestHandler):
             "body": body,
             "requestContext": {
                 "http": {"method": method, "path": parsed.path},
-                "authorizer": {"jwt": {"claims": {"sub": sub}}} if sub else {},
+                "authorizer": (
+                    {
+                        "lambda": {
+                            "firebase_uid": sub,
+                            "email": "organizer@local.dev",
+                            "email_verified": "true",
+                            "providers": "google.com,password",
+                        }
+                    }
+                    if sub
+                    else {}
+                ),
             },
         }
         resp = handle_api_request(event, store=STORE, opt_service=OPT_SERVICE)

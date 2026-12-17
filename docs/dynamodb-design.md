@@ -17,7 +17,7 @@ Every event-scoped item is partitioned under `EVENT#<event_id>` so queries never
 
 | Entity | `PK` | `SK` | `GSI1PK` | `GSI1SK` | Key Attributes |
 | --- | --- | --- | --- | --- | --- |
-| **Organizer** | `ORG#<organizer_id>` | `PROFILE` | — | — | `email`, `display_name`, `schema_version`, `created_at` |
+| **Organizer** | `ORG#<firebase_uid>` | `PROFILE` | — | — | `firebase_uid`, `email`, `display_name`, `photo_url`, `auth_providers[]`, `onboarding_completed`, `password_configured_at`, `welcome_email_sent_at`, `schema_version`, `created_at` |
 | **Event** | `EVENT#<event_id>` | `META` | `ORG#<organizer_id>` | `EVENT#<updated_at>#<event_id>` | `organizer_id`, `name`, `event_date`, `event_version`, `accepted_plan_version`, `zones[]`, `weights{}`, `schema_version` |
 | **Guest** | `EVENT#<event_id>` | `GUEST#<guest_id>` | — | — | `name`, `family_id`, `rsvp_status`, `age_category`, `is_elderly`, `requires_wheelchair`, `is_vip`, `preferred_zone`, `preferred_table_id`, `assigned_table_id`, `is_locked`, `schema_version` |
 | **Guest Relationship** | `EVENT#<event_id>` | `REL#<rel_id>` | — | — | `guest_a_id`, `guest_b_id`, `relation_type` (`MUST_SIT_TOGETHER` / `MUST_SEPARATE` / `PREFER_TOGETHER`), `is_mandatory`, `weight` |
@@ -28,13 +28,14 @@ Every event-scoped item is partitioned under `EVENT#<event_id>` so queries never
 | **Optimization Job** | `JOB#<job_id>` | `META` | `JOB#<job_id>` | `META` | `job_id`, `snapshot_event_version`, `mode`, `status`, `execution_arn`, `input_snapshot_ref`, `resulting_plan_version`, `error_message` |
 | **Audit Record** | `EVENT#<event_id>` | `AUDIT#<timestamp>#<audit_id>` | — | — | `actor_id`, `action`, `summary`, `event_version_before`, `event_version_after` |
 | **Idempotency Key** | `IDEMP#<organizer_id>#<key>` | `META` | — | — | `job_id`, `expires_at` (TTL) |
+| **Email Delivery / Rate Limit** | `EMAIL#<scope>#<key>` | `META` | — | — | `template_name`, `ses_message_id`, `status` (`ACCEPTED_BY_SES` / `FAILED`), `attempt_count`, `expires_at` (TTL) |
 
 ---
 
 ## 3. Core Access Patterns
 
 1. **List organizer events (newest updated first):** Query `GSI1` where `GSI1PK = ORG#<organizer_id>` and `begins_with(GSI1SK, "EVENT#")`, `ScanIndexForward = False`.
-2. **Load event metadata & verify ownership:** `GetItem(PK = EVENT#<event_id>, SK = META)` and assert `item.organizer_id == caller_sub`.
+2. **Load event metadata & verify ownership:** `GetItem(PK = EVENT#<event_id>, SK = META)` and assert `item.organizer_id == caller_firebase_uid` after confirming `ORG#<firebase_uid>/PROFILE` has `onboarding_completed == true`.
 3. **List guests / tables / relationships / constraints (paginated):** Query `PK = EVENT#<event_id>` with `begins_with(SK, "GUEST#" | "TABLE#" | "REL#" | "CONSTRAINT#")` and `Limit` + `ExclusiveStartKey`.
 4. Read jobs consistently by `JOB#<job_id>/META`. For older event-partition jobs, fall back to the existing GSI1 query. Drain older workflows before switching writers.
 5. **List plan history newest-first:** Query `PK = EVENT#<event_id>` with `begins_with(SK, "PLAN#")`, `ScanIndexForward = False`.

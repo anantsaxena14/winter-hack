@@ -8,7 +8,9 @@ from typing import Any
 
 from backend.handlers.api_handler import handle_api_request
 from backend.handlers.workflow_handler import handle_workflow_step
+from backend.models.domain import Organizer
 from backend.repositories.dynamodb_repo import InMemoryEventStore
+from backend.services.email_service import EmailService
 from backend.services.observability import log_event, with_backoff
 from backend.services.optimization_service import OptimizationService
 
@@ -23,7 +25,14 @@ def _api_event(
 ) -> dict[str, Any]:
     rc: dict[str, Any] = {"http": {"method": method, "path": path}}
     if sub is not None:
-        rc["authorizer"] = {"jwt": {"claims": {"sub": sub}}}
+        rc["authorizer"] = {
+            "lambda": {
+                "firebase_uid": sub,
+                "email": f"{sub}@example.com",
+                "email_verified": "true",
+                "providers": "google.com,password",
+            }
+        }
     return {
         "rawPath": path,
         "requestContext": rc,
@@ -34,10 +43,20 @@ def _api_event(
 
 
 def _seed_event_via_api(store: InMemoryEventStore, opt_svc: OptimizationService, sub: str = "org-alice") -> str:
+    store.upsert_organizer(
+        Organizer(
+            organizer_id=sub,
+            email=f"{sub}@example.com",
+            display_name=sub,
+            auth_providers=["google.com", "password"],
+            onboarding_completed=True,
+        )
+    )
     resp = handle_api_request(
         _api_event("POST", "/events", sub=sub, body={"name": "Winter Wedding", "event_date": "2026-12-21"}),
         store=store,
         opt_service=opt_svc,
+        email_service=EmailService(store=store, sender_email=""),
     )
     assert resp["statusCode"] == 201
     event_id = json.loads(resp["body"])["event_id"]
@@ -78,6 +97,15 @@ def test_auth_ownership_payload_limit_and_optimistic_concurrency() -> None:
     assert unauth["statusCode"] == 401
 
     event_id = _seed_event_via_api(store, opt_svc, sub="org-alice")
+    store.upsert_organizer(
+        Organizer(
+            organizer_id="org-bob",
+            email="org-bob@example.com",
+            display_name="Bob",
+            auth_providers=["google.com", "password"],
+            onboarding_completed=True,
+        )
+    )
 
     # Cross-organizer access -> 403
     forbidden = handle_api_request(_api_event("GET", f"/events/{event_id}", sub="org-bob"), store=store, opt_service=opt_svc)

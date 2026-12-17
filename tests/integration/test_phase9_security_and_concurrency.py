@@ -12,12 +12,13 @@ from botocore.stub import ANY, Stubber
 
 from backend.handlers.api_handler import handle_api_request
 from backend.handlers.workflow_handler import handle_workflow_step
-from backend.models.domain import Event
+from backend.models.domain import Event, Organizer
 from backend.repositories.dynamodb_repo import (
     ConflictError,
     DynamoEventStore,
     InMemoryEventStore,
 )
+from backend.services.email_service import EmailService
 from backend.services.optimization_service import OptimizationService
 
 
@@ -30,7 +31,14 @@ def _req(
 ) -> dict[str, Any]:
     rc: dict[str, Any] = {"http": {"method": method, "path": path}}
     if sub is not None:
-        rc["authorizer"] = {"jwt": {"claims": {"sub": sub}}}
+        rc["authorizer"] = {
+            "lambda": {
+                "firebase_uid": sub,
+                "email": f"{sub}@example.com",
+                "email_verified": "true",
+                "providers": "google.com,password",
+            }
+        }
     raw_body = body if isinstance(body, str) else (json.dumps(body) if body is not None else "")
     return {
         "rawPath": path,
@@ -40,9 +48,24 @@ def _req(
     }
 
 
+def _seed_orgs(store: InMemoryEventStore) -> None:
+    for uid in ("org-alice", "org-bob"):
+        store.upsert_organizer(
+            Organizer(
+                organizer_id=uid,
+                email=f"{uid}@example.com",
+                display_name=uid,
+                auth_providers=["google.com", "password"],
+                onboarding_completed=True,
+            )
+        )
+
+
 def test_unauthorized_cross_tenant_cors_and_malformed_requests() -> None:
     store = InMemoryEventStore()
-    opt_svc = OptimizationService(store)
+    _seed_orgs(store)
+    no_email = EmailService(store=store, sender_email="")
+    opt_svc = OptimizationService(store, email_service=no_email)
 
     # Every protected endpoint rejects missing JWT sub with 401
     protected = [
@@ -102,6 +125,8 @@ def test_unauthorized_cross_tenant_cors_and_malformed_requests() -> None:
 
 def test_concurrent_optimistic_locking_and_idempotency_races() -> None:
     store = InMemoryEventStore()
+    _seed_orgs(store)
+    no_email = EmailService(store=store, sender_email="")
     launch_count = {"n": 0}
     launch_lock = threading.Lock()
 
@@ -110,12 +135,13 @@ def test_concurrent_optimistic_locking_and_idempotency_races() -> None:
             launch_count["n"] += 1
         return f"arn:exec:{payload['job_id']}"
 
-    opt_svc = OptimizationService(store, workflow_starter=counted_sfn, state_machine_arn="arn:sm")
+    opt_svc = OptimizationService(store, workflow_starter=counted_sfn, state_machine_arn="arn:sm", email_service=no_email)
     ev = json.loads(
         handle_api_request(
             _req("POST", "/events", sub="org-alice", body={"name": "Race Event", "event_date": "2026-12-21"}),
             store=store,
             opt_service=opt_svc,
+            email_service=no_email,
         )["body"]
     )
     eid = ev["event_id"]

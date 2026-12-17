@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Shaadi Seating Solver — Serverless API, DynamoDB, Cognito, and Step Functions CP-SAT Pipeline.
+  Shaadi Seating Solver — Serverless API, DynamoDB, Firebase Auth Authorizer, Amazon SES, and Step Functions CP-SAT Pipeline.
 
 Parameters:
   Environment:
@@ -17,8 +17,24 @@ Parameters:
     MaxValue: 10240
   AllowedOrigin:
     Type: String
-    Default: http://localhost:5173
+    Default: https://main.d1qb2aqi9nou91.amplifyapp.com
     Description: Restricted CORS origin (set to Amplify domain in production).
+  FirebaseSecretArn:
+    Type: String
+    Default: ""
+    Description: AWS Secrets Manager ARN holding Firebase Admin Service Account JSON.
+  SesSenderEmail:
+    Type: String
+    Default: anantsaxena860@gmail.com
+    Description: Verified Amazon SES sender email address.
+  SesSenderName:
+    Type: String
+    Default: Shaadi Seating Solver
+    Description: Display name used in transactional email From header.
+  AppBaseUrl:
+    Type: String
+    Default: https://main.d1qb2aqi9nou91.amplifyapp.com
+    Description: Public frontend URL used inside transactional email links.
 
 Globals:
   Function:
@@ -35,6 +51,11 @@ Globals:
         DYNAMODB_TABLE_NAME: !Ref ShaadiSeatingTable
         ARTIFACTS_BUCKET_NAME: !Ref ArtifactsBucket
         ALLOWED_ORIGINS: !Ref AllowedOrigin
+        FIREBASE_SECRET_ARN: !Ref FirebaseSecretArn
+        SES_REGION: !Ref AWS::Region
+        SES_SENDER_EMAIL: !Ref SesSenderEmail
+        SES_SENDER_NAME: !Ref SesSenderName
+        APP_BASE_URL: !Ref AppBaseUrl
         LOG_LEVEL: INFO
 
 Resources:
@@ -100,39 +121,7 @@ Resources:
         - Key: environment
           Value: !Ref Environment
 
-  # --- Authentication (Amazon Cognito) ---
-  OrganizerUserPool:
-    Type: AWS::Cognito::UserPool
-    Properties:
-      UserPoolName: !Sub "shaadi-seating-organizers-${Environment}"
-      UsernameAttributes:
-        - email
-      AutoVerifiedAttributes:
-        - email
-      Policies:
-        PasswordPolicy:
-          MinimumLength: 8
-          RequireLowercase: true
-          RequireUppercase: true
-          RequireNumbers: true
-          RequireSymbols: false
-      Schema:
-        - Name: email
-          Required: true
-          Mutable: true
-
-  OrganizerUserPoolClient:
-    Type: AWS::Cognito::UserPoolClient
-    Properties:
-      ClientName: !Sub "shaadi-seating-web-${Environment}"
-      UserPoolId: !Ref OrganizerUserPool
-      GenerateSecret: false
-      ExplicitAuthFlows:
-        - ALLOW_USER_SRP_AUTH
-        - ALLOW_USER_PASSWORD_AUTH
-        - ALLOW_REFRESH_TOKEN_AUTH
-
-  # --- API Gateway (HTTP API v2) ---
+  # --- API Gateway (HTTP API v2 + Firebase Lambda JWT Authorizer) ---
   ShaadiHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -156,14 +145,23 @@ Resources:
         ThrottlingRateLimit: 25
       Auth:
         Authorizers:
-          CognitoJwtAuthorizer:
-            IdentitySource: "$request.header.Authorization"
-            JwtConfiguration:
-              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${OrganizerUserPool}"
-              audience:
-                - !Ref OrganizerUserPoolClient
+          FirebaseJwtAuthorizer:
+            AuthorizerPayloadFormatVersion: "2.0"
+            EnableSimpleResponses: true
+            FunctionArn: !GetAtt FirebaseAuthorizerFunction.Arn
+            FunctionInvokeRole: NONE
+            Identity:
+              Headers:
+                - Authorization
+              ReauthorizeEvery: 0
 
   # --- CloudWatch Log Groups (Bounded 14-Day Retention for Cost Control) ---
+  AuthorizerFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/shaadi-authorizer-${Environment}"
+      RetentionInDays: 14
+
   ApiFunctionLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -195,6 +193,32 @@ Resources:
       RetentionInDays: 14
 
   # --- Lambda Functions ---
+  FirebaseAuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    DependsOn: AuthorizerFunctionLogGroup
+    Properties:
+      FunctionName: !Sub "shaadi-authorizer-${Environment}"
+      CodeUri: ../
+      Handler: backend.handlers.authorizer_handler.lambda_handler
+      MemorySize: 512
+      Timeout: 10
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:shaadi-seating/*"
+
+  FirebaseAuthorizerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt FirebaseAuthorizerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ShaadiHttpApi}/*"
+
   ApiFunction:
     Type: AWS::Serverless::Function
     Metadata:
@@ -216,6 +240,15 @@ Resources:
             BucketName: !Ref ArtifactsBucket
         - StepFunctionsExecutionPolicy:
             StateMachineName: !GetAtt OptimizationStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:shaadi-seating/*"
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: "*"
       Events:
         HealthRoute:
           Type: HttpApi
@@ -223,6 +256,12 @@ Resources:
             ApiId: !Ref ShaadiHttpApi
             Path: /health
             Method: GET
+        ForgotPasswordRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /auth/forgot-password
+            Method: POST
         AuthenticatedProxyRoute:
           Type: HttpApi
           Properties:
@@ -230,7 +269,7 @@ Resources:
             Path: /{proxy+}
             Method: ANY
             Auth:
-              Authorizer: CognitoJwtAuthorizer
+              Authorizer: FirebaseJwtAuthorizer
 
   WorkflowPrecheckFunction:
     Type: AWS::Serverless::Function
@@ -282,6 +321,11 @@ Resources:
             TableName: !Ref ShaadiSeatingTable
         - S3ReadPolicy:
             BucketName: !Ref ArtifactsBucket
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+              Resource: "*"
 
   # --- Step Functions Orchestration ---
   OptimizationStateMachine:
@@ -391,12 +435,6 @@ Outputs:
   ApiUrl:
     Description: API Gateway HTTP API endpoint URL
     Value: !Sub "https://${ShaadiHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
-  UserPoolId:
-    Description: Cognito User Pool ID
-    Value: !Ref OrganizerUserPool
-  UserPoolClientId:
-    Description: Cognito User Pool Client ID
-    Value: !Ref OrganizerUserPoolClient
   TableName:
     Description: DynamoDB Table Name
     Value: !Ref ShaadiSeatingTable

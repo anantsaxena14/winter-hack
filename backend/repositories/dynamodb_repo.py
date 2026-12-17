@@ -20,6 +20,7 @@ from backend.models.domain import (
     IdempotencyRecord,
     JobStatus,
     OptimizationJob,
+    Organizer,
     SeatingConstraint,
     SeatingPlan,
     Table,
@@ -29,13 +30,16 @@ from backend.repositories.dynamodb_keys import (
     audit_key,
     constraint_key,
     decode_cursor,
+    email_idempotency_key_pk,
     encode_cursor,
     event_key,
     from_dynamodb_safe,
     guest_key,
     idempotency_key_pk,
     job_key,
+    organizer_key,
     plan_key,
+    rate_limit_key_pk,
     relationship_key,
     serialize_audit,
     serialize_constraint,
@@ -43,6 +47,7 @@ from backend.repositories.dynamodb_keys import (
     serialize_guest,
     serialize_idempotency,
     serialize_job,
+    serialize_organizer,
     serialize_plan,
     serialize_relationship,
     serialize_table,
@@ -509,6 +514,71 @@ class DynamoEventStore:
         with_backoff(lambda: self.table.put_item(Item=serialize_audit(audit)))
         return audit
 
+    # --- Organizer Profiles & Email Reliability ---
+
+    def get_organizer(self, organizer_id: str) -> Organizer | None:
+        resp = with_backoff(lambda: self.table.get_item(Key=organizer_key(organizer_id), ConsistentRead=True))
+        item = resp.get("Item")
+        return Organizer.model_validate(_strip_dynamo_keys(item)) if item else None
+
+    def upsert_organizer(self, organizer: Organizer) -> Organizer:
+        with_backoff(lambda: self.table.put_item(Item=serialize_organizer(organizer)))
+        return organizer
+
+    def claim_email_idempotency(self, idempotency_key: str, template_name: str, ttl_seconds: int = 7 * 86400) -> bool:
+        now = int(time.time())
+        key = email_idempotency_key_pk(idempotency_key)
+        item = {
+            **key,
+            "entity_type": "EMAIL_IDEMP",
+            "template_name": template_name,
+            "status": "SENDING",
+            "expires_at": now + ttl_seconds,
+            "updated_at": utc_now().isoformat(),
+        }
+        try:
+            with_backoff(
+                lambda: self.table.put_item(
+                    Item=item,
+                    ConditionExpression="attribute_not_exists(PK) OR begins_with(#s, :fail)",
+                    ExpressionAttributeNames={"#s": "status"},
+                    ExpressionAttributeValues={":fail": "FAILED:"},
+                )
+            )
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def update_email_idempotency(self, idempotency_key: str, status: str, ses_message_id: str | None) -> None:
+        key = email_idempotency_key_pk(idempotency_key)
+        with_backoff(
+            lambda: self.table.update_item(
+                Key=key,
+                UpdateExpression="SET #s = :s, ses_message_id = :mid, updated_at = :u",
+                ExpressionAttributeNames={"#s": "status"},
+                ExpressionAttributeValues={":s": status, ":mid": ses_message_id or "", ":u": utc_now().isoformat()},
+            )
+        )
+
+    def consume_rate_limit(self, scope: str, key: str, max_requests: int, window_seconds: int) -> bool:
+        now = int(time.time())
+        bucket = now // max(1, window_seconds)
+        pk_sk = rate_limit_key_pk(scope, key, bucket)
+        try:
+            self.table.update_item(
+                Key=pk_sk,
+                UpdateExpression="SET expires_at = if_not_exists(expires_at, :exp) ADD hit_count :one",
+                ConditionExpression="attribute_not_exists(hit_count) OR hit_count < :max_req",
+                ExpressionAttributeValues={":exp": (bucket + 2) * max(1, window_seconds), ":one": 1, ":max_req": max_requests},
+            )
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
 
 def _copy_plan(plan: SeatingPlan) -> SeatingPlan:
     """Detach mutable fields without deep-copying every immutable guest ID."""
@@ -537,6 +607,9 @@ class InMemoryEventStore:
         self.snapshots: dict[str, dict[str, Any]] = {}
         self.plans: dict[str, dict[int, SeatingPlan]] = {}
         self.audits: dict[str, list[AuditRecord]] = {}
+        self.organizers: dict[str, Organizer] = {}
+        self.email_idempotency: dict[str, dict[str, Any]] = {}
+        self.rate_limits: dict[tuple[str, str, int], int] = {}
 
     def create_event(self, event: Event) -> Event:
         if event.event_id in self.events:
@@ -744,3 +817,41 @@ class InMemoryEventStore:
     def put_audit(self, audit: AuditRecord) -> AuditRecord:
         self.audits.setdefault(audit.event_id, []).append(audit.model_copy(deep=True))
         return audit
+
+    def get_organizer(self, organizer_id: str) -> Organizer | None:
+        org = self.organizers.get(organizer_id)
+        return org.model_copy(deep=True) if org else None
+
+    def upsert_organizer(self, organizer: Organizer) -> Organizer:
+        with self._lock:
+            self.organizers[organizer.organizer_id] = organizer.model_copy(deep=True)
+            return organizer.model_copy(deep=True)
+
+    def claim_email_idempotency(self, idempotency_key: str, template_name: str, ttl_seconds: int = 7 * 86400) -> bool:
+        _ = ttl_seconds
+        with self._lock:
+            existing = self.email_idempotency.get(idempotency_key)
+            if existing and not str(existing.get("status", "")).startswith("FAILED:"):
+                return False
+            self.email_idempotency[idempotency_key] = {
+                "template_name": template_name,
+                "status": "SENDING",
+                "ses_message_id": None,
+            }
+            return True
+
+    def update_email_idempotency(self, idempotency_key: str, status: str, ses_message_id: str | None) -> None:
+        with self._lock:
+            rec = self.email_idempotency.setdefault(idempotency_key, {})
+            rec["status"] = status
+            rec["ses_message_id"] = ses_message_id
+
+    def consume_rate_limit(self, scope: str, key: str, max_requests: int, window_seconds: int) -> bool:
+        bucket = int(time.time()) // max(1, window_seconds)
+        with self._lock:
+            k = (scope, key, bucket)
+            cur = self.rate_limits.get(k, 0)
+            if cur >= max_requests:
+                return False
+            self.rate_limits[k] = cur + 1
+            return True

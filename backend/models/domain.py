@@ -49,8 +49,14 @@ class Organizer(BaseModel):
     organizer_id: str = Field(min_length=1, max_length=128)
     email: str = Field(min_length=3, max_length=254)
     display_name: str = Field(min_length=1, max_length=120)
+    photo_url: str | None = Field(default=None, max_length=512)
+    auth_providers: list[str] = Field(default_factory=list)
+    onboarding_completed: bool = False
+    password_configured_at: datetime | None = None
+    welcome_email_sent_at: datetime | None = None
     schema_version: int = SCHEMA_VERSION
     created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class Event(BaseModel):

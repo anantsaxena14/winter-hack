@@ -27,6 +27,7 @@ from backend.repositories.dynamodb_repo import (
     NotFoundError,
     ValidationError,
 )
+from backend.services.email_service import EmailService
 from backend.services.observability import log_event
 from backend.validators.input_validator import validate_problem_input
 from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
@@ -58,10 +59,12 @@ class OptimizationService:
         store: StoreType,
         workflow_starter: WorkflowStarter | None = None,
         state_machine_arn: str | None = None,
+        email_service: EmailService | None = None,
     ) -> None:
         self.store = store
         self.state_machine_arn = state_machine_arn or os.getenv("STATE_MACHINE_ARN", "")
         self.workflow_starter = workflow_starter or default_sfn_starter
+        self.email_service = email_service or EmailService(store=store)
 
     def start_optimization(
         self,
@@ -157,6 +160,33 @@ class OptimizationService:
         job.resulting_plan_version = plan.plan_version
         job.diagnostics = plan.diagnostics
         saved = self.store.publish(job, plan)
+        if saved.status == JobStatus.SUCCEEDED:
+            org = self.store.get_organizer(saved.organizer_id)
+            if org and org.email:
+                try:
+                    ev = self.store.get_event(saved.event_id)
+                    ev_name = ev.name
+                except Exception:
+                    ev_name = saved.event_id
+                is_inc = plan.mode == PlanMode.INCREMENTAL
+                template = "arrangement_updated" if is_inc else "optimization_completed"
+                self.email_service.send_transactional(
+                    to_email=org.email,
+                    template_name=template,
+                    context={
+                        "event_name": ev_name,
+                        "plan_version": plan.plan_version,
+                        "solver_status": plan.solver_status.value,
+                        "seated_count": len(plan.assignments),
+                        "satisfaction_score": round(plan.satisfaction_score, 1),
+                        "preserved_pct": round(plan.disruption_metrics.preserved_pct, 1),
+                        "moved_guests": plan.disruption_metrics.moved_guests,
+                        "change_summary": plan.change_summary or "Incremental seating adjustment completed.",
+                    },
+                    idempotency_key=f"opt-done:{saved.job_id}",
+                    rate_limit_scope="event_notify",
+                    rate_limit_max=30,
+                )
         return {**payload, "outcome": saved.status.value, "plan_version": saved.resulting_plan_version}
 
     def step_validate_and_precheck(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -364,4 +394,20 @@ class OptimizationService:
                 event_version_after=updated_ev.event_version,
             )
         )
+        org = self.store.get_organizer(organizer_id)
+        if org and org.email:
+            confirmed_cnt = len(plan.assignments)
+            self.email_service.send_transactional(
+                to_email=org.email,
+                template_name="final_plan_confirmation",
+                context={
+                    "event_name": updated_ev.name,
+                    "plan_version": plan.plan_version,
+                    "confirmed_count": confirmed_cnt,
+                    "satisfaction_score": round(plan.satisfaction_score, 1),
+                },
+                idempotency_key=f"plan-accept:{event_id}:{plan_version}:{updated_ev.event_version}",
+                rate_limit_scope="event_notify",
+                rate_limit_max=30,
+            )
         return updated_ev, plan

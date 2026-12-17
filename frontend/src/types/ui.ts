@@ -1,5 +1,6 @@
 export type AppRoute =
   | "auth"
+  | "reset-password"
   | "events"
   | "dashboard"
   | "guests"

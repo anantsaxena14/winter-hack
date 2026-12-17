@@ -59,6 +59,7 @@ class SolverStatus(str, Enum):
 class Guest(BaseModel):
     guest_id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=120)
+    email: str | None = Field(default=None, max_length=254)
     family_id: str | None = Field(default=None, max_length=64)
     rsvp_status: RsvpStatus = RsvpStatus.CONFIRMED
     age_category: AgeCategory = AgeCategory.ADULT

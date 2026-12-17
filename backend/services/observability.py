@@ -27,7 +27,20 @@ def log_event(level: str, event_name: str, **fields: Any) -> None:
     safe_fields = {
         k: v
         for k, v in fields.items()
-        if k not in {"password", "token", "authorization", "secret", "email", "guest_name", "notes"}
+        if k
+        not in {
+            "password",
+            "token",
+            "id_token",
+            "authorization",
+            "secret",
+            "email",
+            "guest_name",
+            "notes",
+            "reset_link",
+            "oob_code",
+            "link",
+        }
     }
     payload = {"event": event_name, **safe_fields}
     msg = json.dumps(payload, default=str, separators=(",", ":"))

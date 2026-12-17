@@ -1,5 +1,6 @@
 import type {
   ConstraintDto,
+  EmailDeliveryDto,
   EventDto,
   EventSummaryDto,
   GuestDto,
@@ -10,7 +11,7 @@ import type {
   TableDto,
   ValidateMoveResponse,
 } from "@/types/api";
-import { getSavedSession } from "./auth";
+import { getFreshIdToken } from "./auth";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:3001").replace(/\/$/, "");
 
@@ -29,13 +30,13 @@ async function apiRequest<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const session = getSavedSession();
+  const token = await getFreshIdToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(options.headers as Record<string, string> | undefined),
   };
-  if (session?.token) {
-    headers["Authorization"] = `Bearer ${session.token}`;
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
   }
 
   const res = await fetch(`${API_BASE_URL}${path}`, {
@@ -211,5 +212,25 @@ export const seatingApi = {
         target_table_id: targetTableId,
         ...(lockGuest !== undefined ? { lock_guest: lockGuest } : {}),
       }),
+    }),
+
+  sendInvitations: (
+    eventId: string,
+    recipients: Array<{ email: string; guest_name: string }>,
+    idempotencyKey: string
+  ) =>
+    apiRequest<{ accepted: number; skipped: number; failed: number; results: EmailDeliveryDto[] }>(
+      `/events/${eventId}/invitations/send`,
+      {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({ recipients }),
+      }
+    ),
+
+  confirmPlanEmail: (eventId: string, planVersion: number, idempotencyKey: string) =>
+    apiRequest<{ email_delivery: EmailDeliveryDto }>(`/events/${eventId}/plans/${planVersion}/confirm-email`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
     }),
 };

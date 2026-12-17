@@ -125,6 +125,14 @@ def idempotency_key_pk(organizer_id: str, key: str) -> dict[str, str]:
     return {"PK": f"IDEMP#{organizer_id}#{key}", "SK": "META"}
 
 
+def email_idempotency_key_pk(idempotency_key: str) -> dict[str, str]:
+    return {"PK": f"EMAIL_IDEMP#{idempotency_key}", "SK": "META"}
+
+
+def rate_limit_key_pk(scope: str, key: str, bucket: int) -> dict[str, str]:
+    return {"PK": f"RATELIMIT#{scope}#{key}", "SK": f"BUCKET#{bucket}"}
+
+
 # --- Item Serializers ---
 
 def serialize_organizer(org: Organizer) -> dict[str, Any]:
