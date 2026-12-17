@@ -11,6 +11,8 @@ from dataclasses import dataclass
 
 from ortools.sat.python import cp_model
 
+from solver.diagnostics.conflict_analyzer import analyze_infeasibility_with_assumptions
+from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
 from solver.diagnostics.verifier import (
     compute_disruption_metrics,
     verify_solution,
@@ -127,8 +129,9 @@ def solve_seating(
             disruption_metrics=compute_disruption_metrics(problem.previous_assignments, {}),
         )
 
-    # Fast-fail on graph contradictions
-    if index.graph.contradictions:
+    # Preliminary feasibility checks (never relaxes mandatory constraints automatically)
+    feasibility = run_preliminary_feasibility_checks(problem, index=index)
+    if not feasibility.is_feasible:
         elapsed_ms = int((time.perf_counter_ns() - start_ns) / 1_000_000)
         return SeatingPlan(
             plan_version=opts.plan_version,
@@ -138,36 +141,9 @@ def solve_seating(
             satisfaction_score=0.0,
             mandatory_violations=0,
             execution_ms=elapsed_ms,
-            diagnostics=list(index.graph.contradictions),
-            suggested_resolutions=[
-                "Remove or downgrade one of the conflicting mandatory together/separate constraints."
-            ],
+            diagnostics=feasibility.reasons,
+            suggested_resolutions=feasibility.suggestions,
         )
-
-    # Fast-fail in complete mode if any guest has zero compatible tables
-    if not problem.allow_partial:
-        blocked = [
-            g for g in confirmed if len(index.compatible_tables[g.guest_id]) == 0
-        ]
-        if blocked:
-            elapsed_ms = int((time.perf_counter_ns() - start_ns) / 1_000_000)
-            sample = ", ".join(f"{g.name} ({g.guest_id})" for g in blocked[:5])
-            return SeatingPlan(
-                plan_version=opts.plan_version,
-                base_event_version=problem.event_version,
-                mode=opts.mode,
-                solver_status=SolverStatus.INFEASIBLE,
-                satisfaction_score=0.0,
-                mandatory_violations=0,
-                execution_ms=elapsed_ms,
-                diagnostics=[
-                    f"{len(blocked)} confirmed guest(s) have no compatible tables (e.g. {sample})."
-                ],
-                suggested_resolutions=[
-                    "Make more tables available or enable wheelchair/warmth/VIP eligibility on suitable tables.",
-                    "Or enable explicit Partial-Plan Mode to seat all compatible guests.",
-                ],
-            )
 
     units, unit_of = _build_units(index)
     model = cp_model.CpModel()
@@ -352,7 +328,17 @@ def solve_seating(
                     assignments[gid] = chosen_tid
             else:
                 for gid in units[uid]:
-                    unassigned[gid] = "Left unassigned in partial-plan mode due to capacity or hard constraints."
+                    if not cand_tables:
+                        reasons_for_guest = index.rejection_reasons.get(gid, [])
+                        unassigned[gid] = (
+                            reasons_for_guest[0]
+                            if reasons_for_guest
+                            else "No compatible table satisfies mandatory rules."
+                        )
+                    else:
+                        unassigned[gid] = (
+                            "Left unassigned in partial-plan mode because compatible tables reached capacity or separation limits."
+                        )
 
         verification = verify_solution(problem, assignments, allow_partial=problem.allow_partial)
         return SeatingPlan(
@@ -374,11 +360,19 @@ def solve_seating(
         )
 
     # Non-solution status (INFEASIBLE, UNKNOWN timeout, or MODEL_INVALID)
-    diag = (
-        ["Solver timed out before finding a feasible solution (increase time_limit_seconds to retry)."]
-        if status == SolverStatus.UNKNOWN
-        else ["No arrangement satisfies all mandatory constraints simultaneously."]
-    )
+    if status == SolverStatus.UNKNOWN:
+        diag = [
+            "Solver reached its time limit before finding a feasible solution (a timeout is not proof of infeasibility)."
+        ]
+        suggestions = ["Increase solver time_limit_seconds and retry."]
+    elif status == SolverStatus.INFEASIBLE:
+        conflict = analyze_infeasibility_with_assumptions(problem, index=index)
+        diag = conflict.explanations
+        suggestions = conflict.suggestions
+    else:
+        diag = [f"Solver returned status '{status.value}'."]
+        suggestions = ["Inspect input constraints for invalid model definitions."]
+
     return SeatingPlan(
         plan_version=opts.plan_version,
         base_event_version=problem.event_version,
@@ -388,4 +382,5 @@ def solve_seating(
         mandatory_violations=0,
         execution_ms=elapsed_ms,
         diagnostics=diag,
+        suggested_resolutions=suggestions,
     )

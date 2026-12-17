@@ -9,13 +9,13 @@
 
 ## Overall Implementation Progress
 
-`[████████░░░░░░░░░░░░] 41%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18%)*
+`[██████████░░░░░░░░░░] 51%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18% + Phase 5: 10%)*
 
-- **Current Phase:** Phase 4 — Core Optimization Engine *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%)
-- **Pending Phases:** Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
+- **Current Phase:** Phase 5 — Edge Cases and Infeasibility Handling *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%)
+- **Pending Phases:** Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
 - **Blocked Tasks:** None (Phase 0 SCP blocker resolved by authenticating with `shaadi-project` in `ap-southeast-2`)
-- **Next Action:** Obtain user approval to begin **Phase 5 — Edge Cases and Infeasibility Handling**
+- **Next Action:** Obtain user approval to begin **Phase 6 — AWS Backend and Orchestration**
 
 ---
 
@@ -59,7 +59,11 @@
 - [x] Implement independent post-solve hard-constraint validator & disruption evaluator (`solver/diagnostics/verifier.py`)
 - [x] Benchmark Greedy vs. CP-SAT (hinted vs. unhinted) across 25–400 guests (`tests/benchmarks/benchmark_solver.py`)
 - [x] Add Phase 4 unit & 400-guest verification suite (`tests/unit/test_phase4_solver.py`)
-### [ ] Phase 5 — Edge Cases and Infeasibility Handling (10%)
+### [x] Phase 5 — Edge Cases and Infeasibility Handling (10%)
+- [x] Implement deterministic preliminary feasibility checks (`solver/diagnostics/feasibility.py`)
+- [x] Implement CP-SAT assumption-based conflict localization (`solver/diagnostics/conflict_analyzer.py`)
+- [x] Wire preliminary checks, assumption explanations, partial-mode unassigned reasons, and timeout disclaimers into `solver/engine.py`
+- [x] Document and test edge-case matrix (`docs/edge-case-matrix.md`, `tests/edge_cases/test_edge_case_matrix.py`)
 ### [ ] Phase 6 — AWS Backend and Orchestration (12%)
 ### [ ] Phase 7 — Frontend and Interactive Seating Planner (12%)
 ### [ ] Phase 8 — Dynamic RSVP and Incremental Optimization (10%)
@@ -81,6 +85,7 @@
 | Phase 3 | Data models, DynamoDB keys, validation, graph & datasets | `.\.venv\Scripts\pytest.exe -v` | **13 passed in 1.54s** |
 | Phase 4 | Solver benchmarks (25–400 guests, greedy vs CP-SAT) | `.\.venv\Scripts\python.exe tests/benchmarks/benchmark_solver.py` | **400/400 seated, 0 violations** (`10.45s`, `12.70 MB` peak; greedy hint boosted 400-guest satisfaction `37.81% -> 57.14%`) |
 | Phase 4 | Full test suite (Phases 1–4) | `.\.venv\Scripts\pytest.exe -v` | **19 passed in 11.49s** |
+| Phase 5 | Full test suite + edge-case matrix | `.\.venv\Scripts\pytest.exe -v` | **25 passed in 16.57s** |
 
 ---
 
