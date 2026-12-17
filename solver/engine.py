@@ -177,15 +177,23 @@ def solve_seating(
         entries = table_unit_vars.get(tid, [])
         if not entries:
             continue
-        model.add(sum(len(units[uid]) * var for uid, var in entries) <= table.capacity)
+        model.add(
+            cp_model.LinearExpr.weighted_sum(
+                [var for _, var in entries],
+                [len(units[uid]) for uid, _ in entries],
+            )
+            <= table.capacity
+        )
 
-        wc_entries = [
-            (sum(1 for gid in units[uid] if index.guest_map[gid].requires_wheelchair), var)
-            for uid, var in entries
-        ]
-        wc_terms = [wc_cnt * var for wc_cnt, var in wc_entries if wc_cnt > 0]
-        if wc_terms:
-            model.add(sum(wc_terms) <= table.wheelchair_capacity)
+        wc_vars: list[cp_model.IntVar] = []
+        wc_weights: list[int] = []
+        for uid, var in entries:
+            wc_cnt = sum(1 for gid in units[uid] if index.guest_map[gid].requires_wheelchair)
+            if wc_cnt > 0:
+                wc_vars.append(var)
+                wc_weights.append(wc_cnt)
+        if wc_vars:
+            model.add(cp_model.LinearExpr.weighted_sum(wc_vars, wc_weights) <= table.wheelchair_capacity)
 
     # H5: Mandatory separation constraints
     sep_unit_pairs: set[tuple[int, int]] = set()
@@ -208,8 +216,9 @@ def solve_seating(
                 occ_b = sum(len(units[uid]) * var for uid, var in table_unit_vars.get(t_b, []))
                 model.add(occ_a >= occ_b)
 
-    # --- Objective Function ---
-    objective_terms: list[cp_model.LinearExpr] = []
+    # --- Objective Function (flat LinearExpr.weighted_sum for fast C++ construction) ---
+    obj_vars: list[cp_model.IntVar] = []
+    obj_coeffs: list[int] = []
 
     # 1. Partial-plan assignment reward + guest-table affinity + disruption minimization
     keep_mult = opts.stability_multiplier if opts.mode == PlanMode.INCREMENTAL else 1
@@ -225,15 +234,14 @@ def solve_seating(
             if problem.previous_assignments.get(gid) == tid:
                 coeff += problem.weights.disruption_minimization * keep_mult
         if coeff != 0:
-            objective_terms.append(coeff * var)
+            obj_vars.append(var)
+            obj_coeffs.append(coeff)
 
     # 2. Compact O(|F|*|T|) family cohesion: penalize splitting a family across multiple tables
     if problem.weights.family_cohesion > 0:
         fam_units = _collect_family_units(index, unit_of)
-        # Scale split penalty per family so every family has balanced importance
         split_penalty = problem.weights.family_cohesion * 2
         for fid, fam_uids in fam_units.items():
-            # Group table variables belonging to this family
             fam_by_table: dict[str, list[cp_model.IntVar]] = defaultdict(list)
             for uid in fam_uids:
                 for tid in unit_tables[uid]:
@@ -244,14 +252,13 @@ def solve_seating(
                     used_tables.append(fvars[0])
                     continue
                 fam_at_t = model.new_bool_var(f"fam_{fid}_{tid}")
-                # Tight convex-hull linearization (no big-M LP gap): fam_at_t >= each member
                 for fv in fvars:
                     model.add(fv <= fam_at_t)
-                model.add(fam_at_t <= sum(fvars))
+                model.add(fam_at_t <= cp_model.LinearExpr.sum(fvars))
                 used_tables.append(fam_at_t)
-            if used_tables:
-                # Reward keeping family consolidated: max(0, len(fam_uids) - len(used_tables)) saves splits
-                objective_terms.append(split_penalty * (len(fam_uids) - sum(used_tables)))
+            for ut in used_tables:
+                obj_vars.append(ut)
+                obj_coeffs.append(-split_penalty)
 
     # 3. Pairwise friend cohesion with tight <= 1 bound across shared tables
     friend_pair_weights = _collect_friend_unit_pairs(index, unit_of)
@@ -267,10 +274,11 @@ def solve_seating(
             model.add(co_var <= x[(ua, tid)])
             model.add(co_var <= x[(ub, tid)])
             co_vars.append(co_var)
-        model.add(sum(co_vars) <= 1)
-        objective_terms.append(weight * sum(co_vars))
+            obj_vars.append(co_var)
+            obj_coeffs.append(weight)
+        model.add(cp_model.LinearExpr.sum(co_vars) <= 1)
 
-    # 3. Balanced occupancy (soft deviation penalty from mean occupancy)
+    # 4. Balanced occupancy (soft deviation penalty from mean occupancy)
     if problem.weights.balanced_occupancy > 0 and index.available_tables:
         avg_occ = max(1, round(len(confirmed) / len(index.available_tables)))
         bal_pen = max(1, round(problem.weights.balanced_occupancy / 10))
@@ -278,14 +286,18 @@ def solve_seating(
             entries = table_unit_vars.get(table.table_id, [])
             if not entries:
                 continue
-            occ_expr = sum(len(units[uid]) * var for uid, var in entries)
+            occ_expr = cp_model.LinearExpr.weighted_sum(
+                [var for _, var in entries],
+                [len(units[uid]) for uid, _ in entries],
+            )
             dev = model.new_int_var(0, table.capacity, f"dev_{table.table_id}")
             model.add(dev >= occ_expr - avg_occ)
             model.add(dev >= avg_occ - occ_expr)
-            objective_terms.append(-bal_pen * dev)
+            obj_vars.append(dev)
+            obj_coeffs.append(-bal_pen)
 
-    if objective_terms:
-        model.maximize(sum(objective_terms))
+    if obj_vars:
+        model.maximize(cp_model.LinearExpr.weighted_sum(obj_vars, obj_coeffs))
 
     # --- Warm-Start Hints ---
     if opts.use_greedy_hint:

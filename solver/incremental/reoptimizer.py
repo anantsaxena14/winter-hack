@@ -183,10 +183,11 @@ def solve_incremental(
     tier_used = "TIER_1_LOCALIZED"
 
     # --- Tier 1: Strict freeze of all unaffected guests ---
+    tier1_budget = max(1.0, min(problem.time_limit_seconds * 0.25, 2.5))
     tier1_prob = _with_frozen_guests(
         problem,
         unaffected_ids,
-        time_limit_seconds=min(problem.time_limit_seconds, 5.0),
+        time_limit_seconds=tier1_budget,
     )
     tier1_plan = solve_seating(
         tier1_prob,
@@ -240,10 +241,11 @@ def solve_incremental(
             and problem.previous_assignments.get(gid) not in neighborhood_tables
         }
         # Always preserve organizer's own hard locks
+        tier2_budget = max(1.5, min(problem.time_limit_seconds * 0.4, 4.0))
         tier2_prob = _with_frozen_guests(
             problem,
             tier2_frozen,
-            time_limit_seconds=min(problem.time_limit_seconds, 8.0),
+            time_limit_seconds=tier2_budget,
         )
         tier2_plan = solve_seating(
             tier2_prob,

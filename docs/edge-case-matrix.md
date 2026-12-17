@@ -54,7 +54,25 @@ Documented per Section 10. All solver/model edge cases below are backed by autom
 
 ---
 
-## 5. Pending Categories (Phases 6, 8, and 9)
+## 5. Dynamic Changes (Verified in Phase 8 & 9)
 
-- Dynamic RSVP bursts, cancellations mid-flight, localized reoptimization, and concurrent organizer updates -> Phase 8 & 9.
-- Lambda timeout, DynamoDB throttling, duplicate API idempotency keys, expired Cognito JWTs, Step Functions failure states, stale `event_version` protection, unauthorized event access -> Phase 6 & 9.
+| Case | Input | Expected Behavior | Actual Behavior | Status | Limitations |
+| --- | --- | --- | --- | --- | --- |
+| Last-minute RSVP additions & cancellations | +5 new family guests, -2 cancelled on 400-guest plan | Localized/neighborhood reopt minimizes moves | Seated `403/403`, `99.75%` preserved (1 moved) via `TIER_2_NEIGHBORHOOD` | Pass | Tier 1+2 adds fallback time if global shifts needed |
+| Table capacity reduction / outage | Table `T1` unavailable (`avail=False`) or `T-30` reduced `10->5` | Relocates impacted guests, preserves unaffected | Seated `100%` confirmed, `0` violations, `98.00%` preserved on 400 guests | Pass | Requires sufficient remaining capacity |
+| Organizer seat lock preservation | `is_locked=True` across Tier 1/2/3 | Locked seats never move | `G5` stayed pinned to `T3` across all tiers | Pass | Infeasible if lock conflicts with updated rules |
+| Repeated optimization requests | Same `Idempotency-Key` across 6 concurrent threads | Only 1 SFN launch, same `job_id` returned | `len(set(job_ids)) == 1`, `launch_count == 1` | Pass | 24h TTL on idempotency records |
+
+---
+
+## 6. Infrastructure & Application Failures (Verified in Phase 6 & 9)
+
+| Case | Input | Expected Behavior | Actual Behavior | Status | Limitations |
+| --- | --- | --- | --- | --- | --- |
+| Unauthorized / missing JWT | Protected API call without Cognito `sub` | `401 UNAUTHORIZED` | All 7 tested endpoints returned `401` | Pass | Cognito token signature verified by API Gateway in AWS |
+| Cross-organizer access | `org-bob` accesses `org-alice`'s event/job | `403 FORBIDDEN` | All 6 cross-tenant actions returned `403` | Pass | None |
+| Concurrent organizer updates | 6 threads `PATCH` same `expected_event_version` | 1 succeeds (`200`), 5 fail (`409 CONFLICT`) | Observed `[200 x1, 409 x5]` & Botocore `Stubber` `ConditionalCheckFailedException` | Pass | Client retries after refresh |
+| Stale mid-solve mutations | Event mutated while job runs | `verify_persist` marks job `STALE`, no overwrite | Job transitioned to `STALE`, accepted plan untouched | Pass | Requires organizer re-run |
+| DynamoDB throttling | Transient `ThrottlingException` in `with_backoff` | Bounded retry with backoff succeeds | Retried 3 times and returned `"ok"` | Pass | Max 4 attempts before raising |
+| Workflow failure / Lambda timeout | Step Functions catches error -> `mark_failed` | Job marked `FAILED` cleanly | Job status transitioned to `FAILED` | Pass | Timeout cap configured at 55–60s in SAM |
+| Payload limit & malformed JSON | `> 512 KB` body / invalid JSON | `413` / `400` clean error envelope | Returned `413` and `400` with restricted CORS | Pass | None |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from typing import Any
 
@@ -423,6 +424,7 @@ class InMemoryEventStore:
     """In-memory store implementing identical semantics for deterministic local & integration tests."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self.events: dict[str, Event] = {}
         self.guests: dict[str, dict[str, Guest]] = {}
         self.relationships: dict[str, dict[str, GuestRelationship]] = {}
@@ -454,19 +456,20 @@ class InMemoryEventStore:
         return evs[:limit]
 
     def bump_event_version(self, event_id: str, expected_version: int, updates: dict[str, Any] | None = None) -> Event:
-        ev = self.events.get(event_id)
-        if not ev:
-            raise NotFoundError(f"Event '{event_id}' was not found.")
-        if ev.event_version != expected_version:
-            raise ConflictError("Event was modified concurrently; refresh and retry.")
-        data = ev.model_dump()
-        if updates:
-            data.update(updates)
-        data["event_version"] = expected_version + 1
-        data["updated_at"] = utc_now()
-        updated = Event.model_validate(data)
-        self.events[event_id] = updated
-        return updated.model_copy(deep=True)
+        with self._lock:
+            ev = self.events.get(event_id)
+            if not ev:
+                raise NotFoundError(f"Event '{event_id}' was not found.")
+            if ev.event_version != expected_version:
+                raise ConflictError("Event was modified concurrently; refresh and retry.")
+            data = ev.model_dump()
+            if updates:
+                data.update(updates)
+            data["event_version"] = expected_version + 1
+            data["updated_at"] = utc_now()
+            updated = Event.model_validate(data)
+            self.events[event_id] = updated
+            return updated.model_copy(deep=True)
 
     def list_guests(self, event_id: str, limit: int = 500, cursor: str | None = None) -> tuple[list[Guest], str | None]:
         all_g = self.list_all_guests(event_id)
@@ -535,11 +538,12 @@ class InMemoryEventStore:
         return self.snapshots[ref]
 
     def claim_idempotency_key(self, organizer_id: str, idempotency_key: str, job_id: str) -> str:
-        k = (organizer_id, idempotency_key)
-        if k in self.idempotency:
-            return self.idempotency[k]
-        self.idempotency[k] = job_id
-        return job_id
+        with self._lock:
+            k = (organizer_id, idempotency_key)
+            if k in self.idempotency:
+                return self.idempotency[k]
+            self.idempotency[k] = job_id
+            return job_id
 
     def put_job(self, job: OptimizationJob) -> OptimizationJob:
         self.jobs[job.job_id] = job.model_copy(deep=True)

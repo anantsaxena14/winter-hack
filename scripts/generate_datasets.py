@@ -240,12 +240,13 @@ def main() -> None:
     )
     (synth_dir / "winter_wedding_400.json").write_text(main_400.model_dump_json(indent=2), encoding="utf-8")
 
-    # 2. Scaling fixtures
+    # 2. Scaling fixtures (25 - 800 guests)
     scaling_specs = [
         ("wedding_25", 25, 3),
         ("wedding_50", 50, 6),
         ("wedding_100", 100, 11),
         ("wedding_200", 200, 22),
+        ("wedding_800", 800, 84),
     ]
     for name, g_cnt, t_cnt in scaling_specs:
         prob = generate_wedding_problem(name, confirmed_count=g_cnt, table_count=t_cnt, seed=2026 + g_cnt)

@@ -70,6 +70,7 @@ def main() -> None:
         synth_dir / "wedding_100.json",
         synth_dir / "wedding_200.json",
         synth_dir / "winter_wedding_400.json",
+        synth_dir / "wedding_800.json",
     ]
     results = [benchmark_dataset(f) for f in files]
     print(json.dumps(results, indent=2))
