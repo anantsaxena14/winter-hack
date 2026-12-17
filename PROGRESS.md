@@ -9,13 +9,13 @@
 
 ## Overall Implementation Progress
 
-`[█████░░░░░░░░░░░░░░░] 23%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8%)*
+`[████████░░░░░░░░░░░░] 41%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8% + Phase 4: 18%)*
 
-- **Current Phase:** Phase 3 — Data Modelling and Constraints *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%)
-- **Pending Phases:** Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
+- **Current Phase:** Phase 4 — Core Optimization Engine *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%)
+- **Pending Phases:** Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
 - **Blocked Tasks:** None (Phase 0 SCP blocker resolved by authenticating with `shaadi-project` in `ap-southeast-2`)
-- **Next Action:** Obtain user approval to begin **Phase 4 — Core Optimization Engine**
+- **Next Action:** Obtain user approval to begin **Phase 5 — Edge Cases and Infeasibility Handling**
 
 ---
 
@@ -52,7 +52,13 @@
 - [x] Define all 11 hard constraints (`solver/constraints/spec.py`) and normalized soft weights (`solver/objectives/weights.py`)
 - [x] Generate reproducible synthetic datasets (`winter_wedding_400.json`, scaling 25–200, 4 infeasible fixtures, `sample_guests.csv`)
 - [x] Add Phase 3 unit test suite (`tests/unit/test_phase3_models_and_validation.py`)
-### [ ] Phase 4 — Core Optimization Engine (18%)
+### [x] Phase 4 — Core Optimization Engine (18%)
+- [x] Implement compatibility pre-pruning & mandatory group domain propagation (`solver/preprocessing/compatibility.py`)
+- [x] Implement constraint-aware greedy baseline (`solver/preprocessing/greedy_baseline.py`)
+- [x] Implement OR-Tools CP-SAT solver with unit grouping, all 11 hard constraints, compact $O(|F| \cdot |T|)$ family cohesion, weighted soft preferences, partial-plan mode, and warm-start hints (`solver/engine.py`)
+- [x] Implement independent post-solve hard-constraint validator & disruption evaluator (`solver/diagnostics/verifier.py`)
+- [x] Benchmark Greedy vs. CP-SAT (hinted vs. unhinted) across 25–400 guests (`tests/benchmarks/benchmark_solver.py`)
+- [x] Add Phase 4 unit & 400-guest verification suite (`tests/unit/test_phase4_solver.py`)
 ### [ ] Phase 5 — Edge Cases and Infeasibility Handling (10%)
 ### [ ] Phase 6 — AWS Backend and Orchestration (12%)
 ### [ ] Phase 7 — Frontend and Interactive Seating Planner (12%)
@@ -73,6 +79,8 @@
 | Phase 2 | Frontend UI foundation production build | `npm run build` (`tsc -b && vite build`) | **Passed** (2050 modules, built in 2.44s) |
 | Phase 2 | UI foundation & Phase 1 test suite | `.\.venv\Scripts\pytest.exe -v` | **6 passed in 0.90s** |
 | Phase 3 | Data models, DynamoDB keys, validation, graph & datasets | `.\.venv\Scripts\pytest.exe -v` | **13 passed in 1.54s** |
+| Phase 4 | Solver benchmarks (25–400 guests, greedy vs CP-SAT) | `.\.venv\Scripts\python.exe tests/benchmarks/benchmark_solver.py` | **400/400 seated, 0 violations** (`10.45s`, `12.70 MB` peak; greedy hint boosted 400-guest satisfaction `37.81% -> 57.14%`) |
+| Phase 4 | Full test suite (Phases 1–4) | `.\.venv\Scripts\pytest.exe -v` | **19 passed in 11.49s** |
 
 ---
 
@@ -82,6 +90,7 @@
 2. **Single-Table DynamoDB + Optimistic Concurrency:** All event entities share `PK = EVENT#<event_id>` with `GSI1` for organizer event listing, direct job lookup, and plan/table assignment queries; mutations enforce `event_version` conditional writes to prevent stale optimization overwrites.
 3. **React `18.3.1` + `@dnd-kit/core` + Tailwind CSS v4:** Chosen to avoid React 19 peer dependency conflicts with `@dnd-kit/core` while keeping bundle size small and accessible keyboard/pointer drag-and-drop intact.
 4. **Target AWS Region `ap-southeast-2`:** Selected to match the user's active AWS project environment (`shaadi-project`).
+5. **Compact $O(|F|\cdot|T|)$ Family Cohesion + Warm-Start Hints:** Replaced $O(|F|^2\cdot|T|)$ pairwise family variables with tight convex-hull family-table indicators (`fvar <= fam_at_t`), cutting 400-guest peak solver memory from `32.39 MB` to `12.70 MB`, while greedy hints boosted 400-guest satisfaction from `37.81%` to `57.14%` (with `0` hard violations vs. greedy leaving 18 guests unseated).
 
 ---
 

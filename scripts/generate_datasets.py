@@ -47,12 +47,12 @@ def build_tables(table_count: int, seats_per_table: int = 10) -> list[Table]:
         y = 100.0 + row * 140.0
 
         ratio = i / max(1, table_count)
-        if ratio <= 0.19:
+        if i == 1 or ratio <= 0.19:
             zone = "Accessible Heated Bay"
             warmth, draught, wc, near_stage, near_ent, vip_only = 5, DraughtExposure.LOW, 2, False, False, False
         elif ratio <= 0.33:
             zone = "Stage / VIP Front"
-            warmth, draught, wc, near_stage, near_ent, vip_only = 5, DraughtExposure.LOW, 1 if i % 2 == 0 else 0, True, False, (i <= int(table_count * 0.28))
+            warmth, draught, wc, near_stage, near_ent, vip_only = 5, DraughtExposure.LOW, 1 if i % 2 == 0 else 0, True, False, (i <= int(table_count * 0.28) and table_count >= 6)
         elif ratio <= 0.62:
             zone = "Warm Indoor Pavilion"
             warmth, draught, wc, near_stage, near_ent, vip_only = 4, DraughtExposure.LOW, 1 if i % 3 == 0 else 0, False, False, False
@@ -108,6 +108,9 @@ def generate_wedding_problem(
 
     family_count = max(4, confirmed_count // 6)
     zones = list({t.zone for t in tables})
+    family_base_zones = {
+        fam_idx: rng.choice(zones) for fam_idx in range(1, family_count + 1)
+    }
 
     for idx in range(1, confirmed_count + pending_count + cancelled_count + 1):
         gid = f"G-{idx:04d}"
@@ -133,7 +136,7 @@ def generate_wedding_problem(
         pref_zone = (
             "Accessible Heated Bay"
             if requires_wc
-            else ("Stage / VIP Front" if is_vip else ("Warm Indoor Pavilion" if is_elder else rng.choice(zones)))
+            else ("Stage / VIP Front" if is_vip else ("Warm Indoor Pavilion" if is_elder else family_base_zones[fam_idx]))
         )
 
         guests.append(
