@@ -262,6 +262,12 @@ Resources:
             ApiId: !Ref ShaadiHttpApi
             Path: /auth/forgot-password
             Method: POST
+        OptionsPreflightRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /{proxy+}
+            Method: OPTIONS
         AuthenticatedProxyRoute:
           Type: HttpApi
           Properties:
