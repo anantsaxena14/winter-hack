@@ -77,7 +77,7 @@ class EventService:
 
     def get_event_summary(self, event_id: str, organizer_id: str) -> dict[str, Any]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        guests = self.store.list_all_guests(event_id)
+        guests = self.store.guest_stats(event_id)
         tables = self.store.list_tables(event_id)
         active_plan: SeatingPlan | None = None
         if ev.accepted_plan_version is not None:
@@ -86,25 +86,25 @@ class EventService:
             except NotFoundError:
                 active_plan = None
 
-        confirmed = [g for g in guests if g.rsvp_status == RsvpStatus.CONFIRMED]
-        pending = [g for g in guests if g.rsvp_status == RsvpStatus.PENDING]
-        cancelled = [g for g in guests if g.rsvp_status == RsvpStatus.CANCELLED]
+        confirmed = sum(status == RsvpStatus.CONFIRMED for status, _ in guests)
+        pending = sum(status == RsvpStatus.PENDING for status, _ in guests)
+        cancelled = sum(status == RsvpStatus.CANCELLED for status, _ in guests)
         avail_seats = sum(t.capacity for t in tables if t.is_available)
         assigned_count = len(active_plan.assignments) if active_plan else sum(
-            1 for g in confirmed if g.assigned_table_id
+            1 for status, seat in guests if status == RsvpStatus.CONFIRMED and seat
         )
 
         return {
             "event": ev.model_dump(mode="json"),
             "metrics": {
                 "total_guests": len(guests),
-                "confirmed_guests": len(confirmed),
-                "pending_rsvps": len(pending),
-                "cancelled_guests": len(cancelled),
+                "confirmed_guests": confirmed,
+                "pending_rsvps": pending,
+                "cancelled_guests": cancelled,
                 "total_tables": len(tables),
                 "available_seats": avail_seats,
                 "assigned_guests": assigned_count,
-                "unassigned_guests": max(0, len(confirmed) - assigned_count),
+                "unassigned_guests": max(0, confirmed - assigned_count),
                 "satisfaction_score": active_plan.satisfaction_score if active_plan else 0.0,
                 "mandatory_violations": active_plan.mandatory_violations if active_plan else 0,
                 "optimization_status": active_plan.solver_status.value if active_plan else "NOT_RUN",
@@ -143,15 +143,14 @@ class EventService:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
         data = dict(payload)
         if merge_existing and data.get("guest_id"):
-            existing = next((g for g in self.store.list_all_guests(event_id) if g.guest_id == data["guest_id"]), None)
+            existing = self.store.get_guest(event_id, data["guest_id"])
             if not existing:
                 raise NotFoundError(f"Guest '{data['guest_id']}' not found.")
             merged = existing.model_dump()
             merged.update(data)
             data = merged
         guest = Guest.model_validate(data)
-        self.store.put_guest(event_id, guest)
-        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        updated_ev = self.store.commit_edit(ev, [guest])
         self._audit(event_id, organizer_id, "UPSERT_GUEST", f"Updated guest {guest.guest_id}", ev.event_version, updated_ev.event_version)
         return guest, updated_ev.event_version
 
@@ -186,8 +185,7 @@ class EventService:
     def upsert_relationship(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[GuestRelationship, int]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
         rel = GuestRelationship.model_validate(payload)
-        guest_ids = {g.guest_id for g in self.store.list_all_guests(event_id)}
-        if rel.guest_a_id not in guest_ids or rel.guest_b_id not in guest_ids:
+        if not all(self.store.get_guest(event_id, gid) for gid in (rel.guest_a_id, rel.guest_b_id)):
             raise ValidationError("Relationship references unknown guest ID.")
         self.store.put_relationship(event_id, rel)
         updated_ev = self.store.bump_event_version(event_id, ev.event_version)
@@ -335,15 +333,10 @@ class EventService:
             raise ValidationError("; ".join(ver.violations))
 
         guest.assigned_table_id = target_table_id
-        self.store.put_guest(event_id, guest)
-
         new_ver_num = self.store.next_plan_version(event_id)
-        updated_ev = self.store.bump_event_version(
-            event_id, ev.event_version, {"accepted_plan_version": new_ver_num}
-        )
         plan = SeatingPlan(
             plan_version=new_ver_num,
-            base_event_version=updated_ev.event_version,
+            base_event_version=ev.event_version + 1,
             mode=PlanMode.INCREMENTAL,
             status="ACCEPTED",
             solver_status=SolverStatus.FEASIBLE,
@@ -353,7 +346,7 @@ class EventService:
             disruption_metrics=compute_disruption_metrics(prev_assignments, candidate),
             created_at=utc_now(),
         )
-        self.store.put_plan(event_id, plan)
+        updated_ev = self.store.commit_edit(ev, [guest], plan)
         self._audit(
             event_id,
             organizer_id,

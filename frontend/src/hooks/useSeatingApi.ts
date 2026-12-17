@@ -65,38 +65,43 @@ export function useOptimizationJob(jobId: string | null) {
     enabled: Boolean(jobId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return !status || ACTIVE_JOB_STATUSES.has(status) ? 700 : false;
+      if (status && !ACTIVE_JOB_STATUSES.has(status)) return false;
+      if (query.state.data?.mode !== "INCREMENTAL") return 700;
+      return query.state.dataUpdateCount < 5 ? 200 : 900;
     },
   });
 }
 
-export function useInvalidateEvent(eventId: string | null) {
+type Resource = "guests" | "tables" | "relationships" | "plans";
+
+export function useInvalidateEvent(eventId: string | null, ...resources: Resource[]) {
   const qc = useQueryClient();
   return () => {
     qc.invalidateQueries({ queryKey: ["events"] });
     if (eventId) {
       qc.invalidateQueries({ queryKey: ["event-summary", eventId] });
-      qc.invalidateQueries({ queryKey: ["guests", eventId] });
-      qc.invalidateQueries({ queryKey: ["tables", eventId] });
-      qc.invalidateQueries({ queryKey: ["relationships", eventId] });
-      qc.invalidateQueries({ queryKey: ["plans", eventId] });
+      for (const resource of resources) {
+        qc.invalidateQueries({ queryKey: [resource, eventId] });
+      }
     }
   };
 }
 
 export function useStartOptimization(eventId: string | null) {
-  const invalidate = useInvalidateEvent(eventId);
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: (opts: { mode: PlanMode; allow_partial: boolean; time_limit_seconds: number }) => {
       const idempKey = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       return seatingApi.startOptimization(eventId!, opts, idempKey);
     },
-    onSuccess: invalidate,
+    onSuccess: ({ job }) => {
+      qc.setQueryData(["job", job.job_id], job);
+    },
   });
 }
 
 export function useAcceptPlan(eventId: string | null) {
-  const invalidate = useInvalidateEvent(eventId);
+  const invalidate = useInvalidateEvent(eventId, "plans", "guests");
   return useMutation({
     mutationFn: (planVersion: number) => seatingApi.acceptPlan(eventId!, planVersion),
     onSuccess: invalidate,
@@ -104,7 +109,9 @@ export function useAcceptPlan(eventId: string | null) {
 }
 
 export function useGuestMutations(eventId: string | null) {
-  const invalidate = useInvalidateEvent(eventId);
+  const qc = useQueryClient();
+  const key = ["guests", eventId];
+  const invalidate = useInvalidateEvent(eventId, "guests", "relationships");
   return {
     createGuest: useMutation({
       mutationFn: (guest: Partial<GuestDto>) => seatingApi.createGuest(eventId!, guest),
@@ -113,7 +120,19 @@ export function useGuestMutations(eventId: string | null) {
     patchGuest: useMutation({
       mutationFn: ({ guestId, patch }: { guestId: string; patch: Partial<GuestDto> }) =>
         seatingApi.patchGuest(eventId!, guestId, patch),
-      onSuccess: invalidate,
+      onMutate: async ({ guestId, patch }) => {
+        await qc.cancelQueries({ queryKey: key });
+        const previous = qc.getQueryData<GuestDto[]>(key)?.find(g => g.guest_id === guestId);
+        qc.setQueryData<GuestDto[]>(key, list =>
+          list?.map(g => g.guest_id === guestId ? { ...g, ...patch } : g));
+        return { previous };
+      },
+      onError: (_, { guestId }, context) => {
+        const previous = context?.previous;
+        if (previous) qc.setQueryData<GuestDto[]>(key, list =>
+          list?.map(g => g.guest_id === guestId ? previous : g));
+      },
+      onSettled: invalidate,
     }),
     deleteGuest: useMutation({
       mutationFn: (guestId: string) => seatingApi.deleteGuest(eventId!, guestId),
@@ -127,7 +146,7 @@ export function useGuestMutations(eventId: string | null) {
 }
 
 export function useTableMutations(eventId: string | null) {
-  const invalidate = useInvalidateEvent(eventId);
+  const invalidate = useInvalidateEvent(eventId, "tables");
   return {
     createTable: useMutation({
       mutationFn: (table: Partial<TableDto>) => seatingApi.createTable(eventId!, table),
@@ -146,7 +165,7 @@ export function useTableMutations(eventId: string | null) {
 }
 
 export function useRelationshipMutations(eventId: string | null) {
-  const invalidate = useInvalidateEvent(eventId);
+  const invalidate = useInvalidateEvent(eventId, "relationships");
   return {
     createRelationship: useMutation({
       mutationFn: (rel: Partial<RelationshipDto>) => seatingApi.createRelationship(eventId!, rel),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from backend.repositories.dynamodb_repo import DynamoEventStore, InMemoryEventStore
-from backend.services.observability import log_event
+from backend.services.observability import log_event, measure_request
 from backend.services.optimization_service import OptimizationService
 
 StoreType = DynamoEventStore | InMemoryEventStore
@@ -20,6 +20,7 @@ def _get_store() -> StoreType:
     return _DEFAULT_STORE
 
 
+@measure_request("workflow_duration")
 def handle_workflow_step(
     event: dict[str, Any],
     store: StoreType | None = None,

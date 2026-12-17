@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -103,7 +103,7 @@ function DraggableGuestChip({
   );
 }
 
-function DroppableTableCircle({
+const DroppableTableCircle = memo(function DroppableTableCircle({
   table,
   occupants,
   isSelected,
@@ -114,7 +114,7 @@ function DroppableTableCircle({
   occupants: GuestDto[];
   isSelected: boolean;
   isChanged: boolean;
-  onSelect: () => void;
+  onSelect: (id: string) => void;
 }) {
   const { isOver, setNodeRef } = useDroppable({
     id: table.table_id,
@@ -129,7 +129,7 @@ function DroppableTableCircle({
     <button
       ref={setNodeRef}
       type="button"
-      onClick={onSelect}
+      onClick={() => onSelect(table.table_id)}
       style={{ left: `${table.x}px`, top: `${table.y}px` }}
       className={`absolute w-32 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center p-2.5 rounded-[var(--radius-lg)] border transition-all duration-150 cursor-pointer text-center ${
         isOver
@@ -182,7 +182,7 @@ function DroppableTableCircle({
       </div>
     </button>
   );
-}
+});
 
 export function PlannerPage({
   eventId,
@@ -447,7 +447,7 @@ export function PlannerPage({
                       occupants={occ}
                       isSelected={selectedTable?.table_id === t.table_id}
                       isChanged={isChanged}
-                      onSelect={() => setSelectedTableId(t.table_id)}
+                      onSelect={setSelectedTableId}
                     />
                   );
                 })}

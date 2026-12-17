@@ -113,8 +113,8 @@ def assignment_key(event_id: str, plan_version: int, guest_id: str) -> dict[str,
     }
 
 
-def job_key(event_id: str, created_at: datetime, job_id: str) -> dict[str, str]:
-    return {"PK": f"EVENT#{event_id}", "SK": f"JOB#{iso_ts(created_at)}#{job_id}"}
+def job_key(job_id: str) -> dict[str, str]:
+    return {"PK": f"JOB#{job_id}", "SK": "META"}
 
 
 def audit_key(event_id: str, timestamp: datetime, audit_id: str) -> dict[str, str]:
@@ -202,7 +202,7 @@ def serialize_assignment(event_id: str, assignment: SeatingAssignment) -> dict[s
 
 def serialize_job(job: OptimizationJob) -> dict[str, Any]:
     item = to_dynamodb_safe(job.model_dump(mode="json"))
-    item.update(job_key(job.event_id, job.created_at, job.job_id))
+    item.update(job_key(job.job_id))
     item["GSI1PK"] = f"JOB#{job.job_id}"
     item["GSI1SK"] = "META"
     item["entity_type"] = "JOB"

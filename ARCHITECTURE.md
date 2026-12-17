@@ -6,6 +6,12 @@
 
 ---
 
+## Phase 3 local validation
+
+The API, validation and persistence handlers load without OR-Tools. The solver function loads it on demand. Incremental jobs run input validation first and build one compatibility index during the repair step. A verified candidate and its final job state publish together. The accepted plan remains unchanged until the organizer accepts a version.
+
+See the [local comparison and readiness checklist](docs/phase3-benchmark.md) and [storage access patterns](docs/dynamodb-design.md). The infrastructure changes have only been checked locally.
+
 ## 1. Architectural Principles
 
 1. **Correctness First:** Mathematical constraint optimization via **Google OR-Tools CP-SAT** rather than heuristic-only or LLM-generated seating. Every generated or manually edited plan passes an independent hard-constraint verifier.

@@ -30,14 +30,14 @@ def benchmark_dataset(path: Path, time_limit: float = 8.0) -> dict:
     greedy_ms = round((time.perf_counter_ns() - t0) / 1_000_000, 2)
     greedy_ver = verify_solution(problem, greedy_assign, allow_partial=False)
 
-    # 2. CP-SAT with greedy hint (default)
+    # 2. CP-SAT with greedy hint (isolate the hint from hybrid search)
     tracemalloc.start()
-    plan_hint = solve_seating(problem, SolveOptions(use_greedy_hint=True, use_symmetry_breaking=False))
+    plan_hint = solve_seating(problem, SolveOptions(use_hybrid=False, use_greedy_hint=True, use_symmetry_breaking=False))
     _, peak_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
 
     # 3. CP-SAT without hint (ablation check)
-    plan_no_hint = solve_seating(problem, SolveOptions(use_greedy_hint=False, use_symmetry_breaking=False))
+    plan_no_hint = solve_seating(problem, SolveOptions(use_hybrid=False, use_greedy_hint=False, use_symmetry_breaking=False))
 
     return {
         "dataset": path.name,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import {
@@ -12,19 +12,19 @@ import {
 } from "@/hooks/useSeatingApi";
 import { AppShell } from "@/layouts/AppShell";
 import { AuthPage } from "@/pages/AuthPage";
-import { ConstraintsPage } from "@/pages/ConstraintsPage";
 import { DashboardPage } from "@/pages/DashboardPage";
-import { EventsPage } from "@/pages/EventsPage";
-import { GuestsPage } from "@/pages/GuestsPage";
-import { HistoryPage } from "@/pages/HistoryPage";
-import { PlannerPage } from "@/pages/PlannerPage";
-import { ResultsPage } from "@/pages/ResultsPage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { TablesPage } from "@/pages/TablesPage";
 import { getSavedSession, type AuthSession } from "@/services/auth";
 import type { PlanMode } from "@/types/api";
 import type { AppRoute } from "@/types/ui";
 
+const ConstraintsPage = lazy(() => import("@/pages/ConstraintsPage").then(m => ({ default: m.ConstraintsPage })));
+const EventsPage = lazy(() => import("@/pages/EventsPage").then(m => ({ default: m.EventsPage })));
+const GuestsPage = lazy(() => import("@/pages/GuestsPage").then(m => ({ default: m.GuestsPage })));
+const HistoryPage = lazy(() => import("@/pages/HistoryPage").then(m => ({ default: m.HistoryPage })));
+const PlannerPage = lazy(() => import("@/pages/PlannerPage").then(m => ({ default: m.PlannerPage })));
+const ResultsPage = lazy(() => import("@/pages/ResultsPage").then(m => ({ default: m.ResultsPage })));
+const SettingsPage = lazy(() => import("@/pages/SettingsPage").then(m => ({ default: m.SettingsPage })));
+const TablesPage = lazy(() => import("@/pages/TablesPage").then(m => ({ default: m.TablesPage })));
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -69,7 +69,7 @@ function SeatingAppContent() {
   const { data: summary, isLoading: loadingSummary } = useEventSummary(activeEventId);
   const { data: plans = [] } = usePlans(activeEventId);
   const { data: activeJob } = useOptimizationJob(activeJobId);
-  const invalidateEvent = useInvalidateEvent(activeEventId);
+  const invalidateEvent = useInvalidateEvent(activeEventId, "plans");
 
   const startOpt = useStartOptimization(activeEventId);
   const acceptPlan = useAcceptPlan(activeEventId);
@@ -84,7 +84,7 @@ function SeatingAppContent() {
     ) {
       invalidateEvent();
     }
-  }, [activeJob?.status]);
+  }, [activeJob?.job_id, activeJob?.status]);
 
   const navigate = (nextRoute: AppRoute) => {
     setRoute(nextRoute);
@@ -120,13 +120,10 @@ function SeatingAppContent() {
     "Entrance Draft Zone",
   ];
 
-  const candidatePlan =
-    (activeJob?.resulting_plan_version
-      ? plans.find((p) => p.plan_version === activeJob.resulting_plan_version)
-      : undefined) ??
-    plans[0] ??
-    summary?.active_plan ??
-    undefined;
+  // Never present an earlier candidate as the result of a pending or failed job.
+  const candidatePlan = activeJobId
+    ? plans.find((p) => p.plan_version === activeJob?.resulting_plan_version)
+    : plans[0] ?? summary?.active_plan ?? undefined;
 
   const isOptimizing = Boolean(
     activeJob &&
@@ -201,6 +198,8 @@ function SeatingAppContent() {
           <ResultsPage
             job={activeJob}
             candidatePlan={candidatePlan}
+            acceptedPlan={summary?.active_plan ?? null}
+            eventId={activeEventId}
             acceptedPlanVersion={activeEvent?.accepted_plan_version ?? null}
             onAcceptPlan={(ver) => acceptPlan.mutate(ver)}
             isAccepting={acceptPlan.isPending}
@@ -265,7 +264,7 @@ function SeatingAppContent() {
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.18, ease: "easeOut" }}
         >
-          {renderPage()}
+          <Suspense fallback={<p role="status">Loading page...</p>}>{renderPage()}</Suspense>
         </motion.div>
       </AnimatePresence>
     </AppShell>

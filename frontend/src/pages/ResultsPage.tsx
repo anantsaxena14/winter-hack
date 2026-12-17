@@ -1,4 +1,5 @@
 import { AlertCircle, CheckCircle2, Clock, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
+import { useGuests, useTables } from "@/hooks/useSeatingApi";
 import { JobStageStepper } from "@/components/JobStageStepper";
 import { Badge, Button, Card, SectionHeader, StatCard } from "@/components/Primitives";
 import type { OptimizationJobDto, SeatingPlanDto } from "@/types/api";
@@ -8,15 +9,56 @@ interface ResultsPageProps {
   job: OptimizationJobDto | undefined;
   candidatePlan: SeatingPlanDto | undefined;
   acceptedPlanVersion: number | null;
+  acceptedPlan: SeatingPlanDto | null;
+  eventId: string | null;
   onAcceptPlan: (planVersion: number) => void;
   isAccepting: boolean;
   onNavigate: (route: AppRoute) => void;
+}
+
+function ChangePreview({ eventId, before, after }: {
+  eventId: string;
+  before: SeatingPlanDto;
+  after: SeatingPlanDto;
+}) {
+  const { data: guests } = useGuests(eventId);
+  const { data: tables } = useTables(eventId);
+  const names = new Map(guests?.map(g => [g.guest_id, g.name]));
+  const labels = new Map(tables?.map(t => [t.table_id, t.name]));
+  const ids = [...new Set([...Object.keys(before.assignments), ...Object.keys(after.assignments)])]
+    .filter(id => before.assignments[id] !== after.assignments[id]);
+  if (!ids.length) return <p className="text-sm">No seat changes from the accepted plan.</p>;
+  return (
+    <details open className="pt-2 text-sm">
+      <summary className="cursor-pointer font-semibold">
+        {ids.length} guest changes from accepted plan v{before.plan_version}
+      </summary>
+      <div className="max-h-64 overflow-auto mt-2">
+        <table className="w-full text-left">
+          <thead><tr><th>Guest</th><th>Current table</th><th>Proposed table</th></tr></thead>
+          <tbody>{ids.map(id => {
+            const from = before.assignments[id];
+            const to = after.assignments[id];
+            return (
+              <tr key={id} className="border-t border-[var(--color-border)]">
+                <td className="py-2">{names.get(id) ?? id}</td>
+                <td>{from ? labels.get(from) ?? from : "New"}</td>
+                <td>{to ? labels.get(to) ?? to : "No seat"}</td>
+              </tr>
+            );
+          })}</tbody>
+        </table>
+      </div>
+    </details>
+  );
 }
 
 export function ResultsPage({
   job,
   candidatePlan,
   acceptedPlanVersion,
+  acceptedPlan,
+  eventId,
   onAcceptPlan,
   isAccepting,
   onNavigate,
@@ -57,7 +99,7 @@ export function ResultsPage({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div>
             <h2 className="font-editorial text-lg font-semibold">Workflow Execution Stage</h2>
-            <p className="text-xs text-[var(--color-text-secondary)]">
+            <p role="status" className="text-xs text-[var(--color-text-secondary)]">
               {job ? `${job.job_id} · ${job.stage_message}` : "Trigger optimization from the header or Dashboard."}
             </p>
           </div>
@@ -87,6 +129,10 @@ export function ResultsPage({
             {job.error_message || "The event was modified while the solver was running. Re-run optimization on the latest snapshot."}
           </p>
         </Card>
+      ) : null}
+
+      {job && !candidatePlan && (job.status === "FAILED" || job.status === "INFEASIBLE") ? (
+        <Card><p role="alert">{job.error_message || job.diagnostics.join(" ") || job.stage_message}</p></Card>
       ) : null}
 
       {candidatePlan ? (
@@ -133,6 +179,9 @@ export function ResultsPage({
                 Incremental Change Summary ({candidatePlan.reoptimization_tier || candidatePlan.mode})
               </p>
               <p className="text-sm text-[var(--color-text-primary)]">{candidatePlan.change_summary}</p>
+              {eventId && acceptedPlan && canAccept ? (
+                <ChangePreview eventId={eventId} before={acceptedPlan} after={candidatePlan} />
+              ) : null}
               {candidatePlan.disruption_metrics.affected_table_ids.length > 0 ? (
                 <p className="text-xs text-[var(--color-text-secondary)]">
                   Affected tables: {candidatePlan.disruption_metrics.affected_table_ids.join(", ")}

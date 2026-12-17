@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import {
   Accessibility,
   Crown,
@@ -34,7 +34,14 @@ export function GuestsPage({
   const [addOpen, setAddOpen] = useState(false);
   const [csvOpen, setCsvOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
-  const [pageLimit, setPageLimit] = useState(50);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const pageSize = 50;
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(search.trim().toLowerCase()), 150);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  useEffect(() => setPage(0), [query, rsvpFilter, eventId]);
 
   // Add guest form state
   const [name, setName] = useState("");
@@ -46,7 +53,7 @@ export function GuestsPage({
   const [prefZone, setPrefZone] = useState("");
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = query;
     return guests.filter((g) => {
       const matchesQuery =
         !q ||
@@ -56,7 +63,9 @@ export function GuestsPage({
       const matchesRsvp = rsvpFilter === "ALL" || g.rsvp_status === rsvpFilter;
       return matchesQuery && matchesRsvp;
     });
-  }, [guests, search, rsvpFilter]);
+  }, [guests, query, rsvpFilter]);
+  const pageCount = Math.ceil(filtered.length / pageSize);
+  const current = Math.max(0, Math.min(page, pageCount - 1));
 
   const handleExportCsv = async () => {
     if (!eventId) return;
@@ -176,7 +185,7 @@ export function GuestsPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-border)]">
-              {filtered.slice(0, pageLimit).map((g: GuestDto) => (
+              {filtered.slice(current * pageSize, (current + 1) * pageSize).map((g: GuestDto) => (
                 <tr key={g.guest_id} className="hover:bg-[var(--color-surface-muted)]/45 transition-colors">
                   <td className="py-2.5 pr-4">
                     <p className="font-medium text-[var(--color-text-primary)]">{g.name}</p>
@@ -267,12 +276,14 @@ export function GuestsPage({
           </table>
         </div>
 
-        {filtered.length > pageLimit ? (
-          <div className="flex justify-center pt-2">
-            <Button variant="secondary" size="sm" onClick={() => setPageLimit((n) => n + 100)}>
-              Show More ({filtered.length - pageLimit} remaining)
-            </Button>
-          </div>
+        {pageCount > 1 ? (
+          <nav aria-label="Guest pages" className="flex justify-center items-center gap-3 pt-2">
+            <Button variant="secondary" size="sm" disabled={current === 0}
+              onClick={() => setPage(current - 1)}>Previous</Button>
+            <span aria-live="polite" className="text-xs">Page {current + 1} of {pageCount} - {filtered.length} guests</span>
+            <Button variant="secondary" size="sm" disabled={current + 1 >= pageCount}
+              onClick={() => setPage(current + 1)}>Next</Button>
+          </nav>
         ) : null}
       </Card>
 

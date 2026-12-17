@@ -23,6 +23,7 @@ from backend.services.observability import (
     error_response,
     json_response,
     log_event,
+    measure_request,
 )
 from backend.services.optimization_service import OptimizationService
 
@@ -73,6 +74,7 @@ def _parse_body(event: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+@measure_request("api_duration")
 def handle_api_request(
     event: dict[str, Any],
     store: StoreType | None = None,

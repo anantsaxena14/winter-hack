@@ -20,7 +20,6 @@ from backend.models.domain import (
     IdempotencyRecord,
     JobStatus,
     OptimizationJob,
-    SeatingAssignment,
     SeatingConstraint,
     SeatingPlan,
     Table,
@@ -39,7 +38,6 @@ from backend.repositories.dynamodb_keys import (
     plan_key,
     relationship_key,
     serialize_audit,
-    serialize_assignment,
     serialize_constraint,
     serialize_event,
     serialize_guest,
@@ -49,10 +47,10 @@ from backend.repositories.dynamodb_keys import (
     serialize_relationship,
     serialize_table,
     table_key,
-    zero_pad_version,
 )
 from backend.services.observability import with_backoff
 
+TERMINAL = {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.STALE, JobStatus.INFEASIBLE}
 INLINE_SNAPSHOT_MAX_BYTES = 200 * 1024
 
 
@@ -100,6 +98,8 @@ class DynamoEventStore:
         last_key = None
         while True:
             params = dict(kwargs)
+            if "IndexName" not in params:
+                params.setdefault("ConsistentRead", True)
             if last_key:
                 params["ExclusiveStartKey"] = last_key
             resp = with_backoff(lambda: self.table.query(**params))
@@ -136,7 +136,7 @@ class DynamoEventStore:
         return event
 
     def get_event(self, event_id: str, organizer_id: str | None = None) -> Event:
-        resp = with_backoff(lambda: self.table.get_item(Key=event_key(event_id)))
+        resp = with_backoff(lambda: self.table.get_item(Key=event_key(event_id), ConsistentRead=True))
         item = resp.get("Item")
         if not item:
             raise NotFoundError(f"Event '{event_id}' was not found.")
@@ -193,7 +193,48 @@ class DynamoEventStore:
             raise
         return Event.model_validate(from_dynamodb_safe(resp["Attributes"]))
 
+    def commit_edit(self, event: Event, guests: list[Guest], plan: SeatingPlan | None = None) -> Event:
+        """Publish the new event revision together with a guest edit or accepted plan."""
+        updated = event.model_copy(update={"event_version": event.event_version + 1, "updated_at": utc_now()})
+        if plan:
+            updated.accepted_plan_version = plan.plan_version
+        writes = [{"Put": {"TableName": self.table_name, "Item": serialize_event(updated),
+                           "ConditionExpression": "event_version = :v",
+                           "ExpressionAttributeValues": {":v": event.event_version}}}]
+        if plan:
+            writes.append({"Put": {"TableName": self.table_name, "Item": serialize_plan(event.event_id, plan)}})
+        try:
+            # Keep the canonical plan in one transaction. Large guest projections
+            # are guarded by the new revision so a later edit stops synchronization.
+            remaining = list(guests)
+            while writes or remaining:
+                if not writes:
+                    writes = [{"ConditionCheck": {"TableName": self.table_name, "Key": event_key(event.event_id),
+                               "ConditionExpression": "event_version = :v",
+                               "ExpressionAttributeValues": {":v": updated.event_version}}}]
+                while remaining and len(writes) < 100:
+                    writes.append({"Put": {"TableName": self.table_name,
+                                           "Item": serialize_guest(event.event_id, remaining.pop())}})
+                self.table.meta.client.transact_write_items(TransactItems=writes)
+                writes = []
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "TransactionCanceledException":
+                raise ConflictError("Event edit conflicted. Refresh and check guest seats before retrying.") from exc
+            raise
+        return updated
+
     # --- Guests ---
+
+    def get_guest(self, event_id: str, guest_id: str) -> Guest | None:
+        resp = with_backoff(lambda: self.table.get_item(Key=guest_key(event_id, guest_id), ConsistentRead=True))
+        return Guest.model_validate(_strip_dynamo_keys(resp["Item"])) if "Item" in resp else None
+
+    def guest_stats(self, event_id: str) -> list[tuple[str, str | None]]:
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("GUEST#"),
+            ProjectionExpression="rsvp_status, assigned_table_id",
+        )
+        return [(item["rsvp_status"], item.get("assigned_table_id")) for item in items]
 
     def list_guests(self, event_id: str, limit: int = 500, cursor: str | None = None) -> tuple[list[Guest], str | None]:
         items, next_cursor = self._query_page(
@@ -299,7 +340,7 @@ class DynamoEventStore:
         if ref.startswith("ddb://"):
             without_scheme = ref[len("ddb://") :]
             pk, sk = without_scheme.split("/", 1)
-            resp = with_backoff(lambda: self.table.get_item(Key={"PK": pk, "SK": sk}))
+            resp = with_backoff(lambda: self.table.get_item(Key={"PK": pk, "SK": sk}, ConsistentRead=True))
             item = resp.get("Item")
             if not item:
                 raise NotFoundError(f"Snapshot '{ref}' not found.")
@@ -308,43 +349,53 @@ class DynamoEventStore:
 
     # --- Idempotency & Jobs ---
 
-    def claim_idempotency_key(self, organizer_id: str, idempotency_key: str, job_id: str) -> str:
-        rec = IdempotencyRecord(
-            organizer_id=organizer_id,
-            idempotency_key=idempotency_key,
-            job_id=job_id,
-            expires_at=int(time.time()) + 86400,
-        )
-        try:
-            with_backoff(
-                lambda: self.table.put_item(
-                    Item=serialize_idempotency(rec),
-                    ConditionExpression="attribute_not_exists(PK)",
-                )
-            )
-            return job_id
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                resp = with_backoff(
-                    lambda: self.table.get_item(Key=idempotency_key_pk(organizer_id, idempotency_key))
-                )
-                existing = resp.get("Item")
+    def claim_job(self, key: str, job: OptimizationJob) -> str:
+        record = IdempotencyRecord(organizer_id=job.organizer_id, idempotency_key=key,
+                                   job_id=job.job_id, expires_at=int(time.time()) + 86400)
+        def claim():
+            try:
+                self.table.meta.client.transact_write_items(TransactItems=[
+                    {"Put": {"TableName": self.table_name, "Item": item,
+                             "ConditionExpression": "attribute_not_exists(PK)"}}
+                    for item in (serialize_idempotency(record), serialize_job(job))
+                ])
+                return job.job_id
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "TransactionCanceledException":
+                    raise
+                existing = self.table.get_item(
+                    Key=idempotency_key_pk(job.organizer_id, key), ConsistentRead=True
+                ).get("Item")
                 if existing:
-                    return str(existing["job_id"])
-            raise
+                    return existing["job_id"]
+                raise
+        return with_backoff(claim, retryable_codes=("TransactionCanceledException", "ThrottlingException"))
+
+    def attach_execution(self, job: OptimizationJob, arn: str) -> None:
+        with_backoff(lambda: self.table.update_item(
+            Key=job_key(job.job_id),
+            UpdateExpression="SET execution_arn = :arn", ExpressionAttributeValues={":arn": arn},
+            ConditionExpression="attribute_exists(PK)",
+        ))
 
     def put_job(self, job: OptimizationJob) -> OptimizationJob:
         with_backoff(lambda: self.table.put_item(Item=serialize_job(job)))
         return job
 
     def get_job(self, job_id: str, organizer_id: str | None = None) -> OptimizationJob:
-        items = self._query_all(
-            IndexName="GSI1",
-            KeyConditionExpression=Key("GSI1PK").eq(f"JOB#{job_id}") & Key("GSI1SK").eq("META"),
-        )
-        if not items:
-            raise NotFoundError(f"Optimization job '{job_id}' was not found.")
-        job = OptimizationJob.model_validate(from_dynamodb_safe(items[0]))
+        item = with_backoff(lambda: self.table.get_item(
+            Key=job_key(job_id), ConsistentRead=True
+        )).get("Item")
+        if not item:
+            # Legacy event-partition jobs remain readable through the original index.
+            items = self._query_all(
+                IndexName="GSI1",
+                KeyConditionExpression=Key("GSI1PK").eq(f"JOB#{job_id}") & Key("GSI1SK").eq("META"),
+            )
+            if not items:
+                raise NotFoundError(f"Optimization job '{job_id}' was not found.")
+            item = items[0]
+        job = OptimizationJob.model_validate(from_dynamodb_safe(item))
         if organizer_id is not None and job.organizer_id != organizer_id:
             raise ForbiddenError("You do not have permission to access this job.")
         return job
@@ -367,49 +418,88 @@ class DynamoEventStore:
             job.error_message = error_message
         if diagnostics is not None:
             job.diagnostics = diagnostics
-        with_backoff(lambda: self.table.put_item(Item=serialize_job(job)))
+        fields = serialize_job(job)
+        updates = ["status", "stage_message", "updated_at", "resulting_plan_version", "error_message", "diagnostics"]
+        try:
+            with_backoff(lambda: self.table.update_item(
+                Key={"PK": fields["PK"], "SK": fields["SK"]},
+                UpdateExpression="SET " + ", ".join(f"#f{i} = :v{i}" for i in range(len(updates))),
+                ExpressionAttributeNames={f"#f{i}": k for i, k in enumerate(updates)},
+                ExpressionAttributeValues={**{f":v{i}": fields.get(k) for i, k in enumerate(updates)},
+                                           ":queued": "QUEUED", ":valid": "VALIDATING", ":pre": "PRECHECK",
+                                           ":solve": "SOLVING", ":verify": "VERIFYING"},
+                ConditionExpression="#f0 IN (:queued, :valid, :pre, :solve, :verify)",
+            ))
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            return self.get_job(job.job_id)
         return job
 
-    # --- Plans, Assignments, Audit ---
-
     def next_plan_version(self, event_id: str) -> int:
-        plans = self.list_plans(event_id, limit=1)
-        return (plans[0].plan_version + 1) if plans else 1
+        key = {"PK": f"EVENT#{event_id}", "SK": "COUNTER#PLAN"}
+        def reserve():
+            try:
+                return self.table.update_item(
+                    Key=key, UpdateExpression="ADD last_version :one",
+                    ConditionExpression="attribute_exists(last_version)",
+                    ExpressionAttributeValues={":one": 1}, ReturnValues="UPDATED_NEW")
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                    raise
+                # Seed once from existing plans. A concurrent initializer cannot reset the counter.
+                latest = self.list_plans(event_id, limit=1)
+                return self.table.update_item(
+                    Key=key, UpdateExpression="SET last_version = if_not_exists(last_version, :base) + :one",
+                    ExpressionAttributeValues={":base": latest[0].plan_version if latest else 0, ":one": 1},
+                    ReturnValues="UPDATED_NEW")
+        return int(with_backoff(reserve)["Attributes"]["last_version"])
 
     def put_plan(self, event_id: str, plan: SeatingPlan) -> SeatingPlan:
+        # The plan already contains the complete guest-to-table map.
         with_backoff(lambda: self.table.put_item(Item=serialize_plan(event_id, plan)))
-        with self.table.batch_writer(overwrite_by_pkeys=["PK", "SK"]) as batch:
-            for gid, tid in plan.assignments.items():
-                batch.put_item(
-                    Item=serialize_assignment(
-                        event_id,
-                        SeatingAssignment(plan_version=plan.plan_version, guest_id=gid, table_id=tid),
-                    )
-                )
-            for gid, reason in plan.unassigned_guests.items():
-                batch.put_item(
-                    Item=serialize_assignment(
-                        event_id,
-                        SeatingAssignment(
-                            plan_version=plan.plan_version,
-                            guest_id=gid,
-                            table_id=None,
-                            unassigned_reason=reason,
-                        ),
-                    )
-                )
         return plan
+
+    def publish(self, job: OptimizationJob, plan: SeatingPlan) -> OptimizationJob:
+        """Commit a candidate and its terminal job state together, once per snapshot."""
+        item = serialize_job(job)
+        writes = [
+            {"ConditionCheck": {"TableName": self.table_name, "Key": event_key(job.event_id),
+                "ConditionExpression": "event_version = :expected",
+                "ExpressionAttributeValues": {":expected": job.snapshot_event_version}}},
+            {"Put": {"TableName": self.table_name, "Item": serialize_plan(job.event_id, plan),
+                     "ConditionExpression": "attribute_not_exists(PK)"}},
+            {"Update": {"TableName": self.table_name, "Key": {"PK": item["PK"], "SK": item["SK"]},
+                "ConditionExpression": "#s IN (:verify, :pre)",
+                "UpdateExpression": "SET #s=:s, resulting_plan_version=:v, stage_message=:m, updated_at=:t, diagnostics=:d",
+                "ExpressionAttributeNames": {"#s": "status"},
+                "ExpressionAttributeValues": {":verify": "VERIFYING", ":pre": "PRECHECK",
+                    ":s": item["status"], ":v": plan.plan_version, ":m": job.stage_message,
+                    ":t": item["updated_at"], ":d": job.diagnostics}}},
+        ]
+        try:
+            with_backoff(lambda: self.table.meta.client.transact_write_items(TransactItems=writes))
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "TransactionCanceledException":
+                raise
+            existing = self.get_job(job.job_id)
+            if existing.status in TERMINAL:
+                return existing
+            if self.get_event(job.event_id).event_version != job.snapshot_event_version:
+                return self.update_job(existing, JobStatus.STALE, "Event changed before publication")
+            raise
+        return job
 
     def list_plans(self, event_id: str, limit: int = 20) -> list[SeatingPlan]:
         items, _ = self._query_page(
             limit=limit,
             KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("PLAN#"),
-            ScanIndexForward=False,
+            ScanIndexForward=False, ConsistentRead=True,
         )
         return [SeatingPlan.model_validate(_strip_dynamo_keys(it)) for it in items]
 
     def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
-        resp = with_backoff(lambda: self.table.get_item(Key=plan_key(event_id, plan_version)))
+        resp = with_backoff(lambda: self.table.get_item(Key=plan_key(event_id, plan_version), ConsistentRead=True))
         item = resp.get("Item")
         if not item:
             raise NotFoundError(f"Plan version {plan_version} not found for event '{event_id}'.")
@@ -420,11 +510,23 @@ class DynamoEventStore:
         return audit
 
 
+def _copy_plan(plan: SeatingPlan) -> SeatingPlan:
+    """Detach mutable fields without deep-copying every immutable guest ID."""
+    return plan.model_copy(update={
+        "assignments": plan.assignments.copy(),
+        "unassigned_guests": plan.unassigned_guests.copy(),
+        "diagnostics": plan.diagnostics.copy(),
+        "suggested_resolutions": plan.suggested_resolutions.copy(),
+        "disruption_metrics": plan.disruption_metrics.model_copy(deep=True),
+    })
+
+
 class InMemoryEventStore:
     """In-memory store implementing identical semantics for deterministic local & integration tests."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._versions: dict[str, int] = {}
         self.events: dict[str, Event] = {}
         self.guests: dict[str, dict[str, Guest]] = {}
         self.relationships: dict[str, dict[str, GuestRelationship]] = {}
@@ -471,16 +573,35 @@ class InMemoryEventStore:
             self.events[event_id] = updated
             return updated.model_copy(deep=True)
 
+    def commit_edit(self, event: Event, guests: list[Guest], plan: SeatingPlan | None = None) -> Event:
+        with self._lock:
+            updates = {"accepted_plan_version": plan.plan_version} if plan else None
+            updated = self.bump_event_version(event.event_id, event.event_version, updates)
+            if plan:
+                self.put_plan(event.event_id, plan)
+            self.batch_put_guests(event.event_id, guests)
+            return updated
+
+    def get_guest(self, event_id: str, guest_id: str) -> Guest | None:
+        guest = self.guests.get(event_id, {}).get(guest_id)
+        return guest.model_copy(deep=True) if guest else None
+
+    def guest_stats(self, event_id: str) -> list[tuple[str, str | None]]:
+        return [(g.rsvp_status, g.assigned_table_id) for g in self.guests.get(event_id, {}).copy().values()]
+
     def list_guests(self, event_id: str, limit: int = 500, cursor: str | None = None) -> tuple[list[Guest], str | None]:
-        all_g = self.list_all_guests(event_id)
+        bucket = self.guests.get(event_id, {}).copy()
         offset = int(decode_cursor(cursor)["offset"]) if cursor else 0
-        chunk = all_g[offset : offset + limit]
-        next_cur = encode_cursor({"offset": offset + limit}) if offset + limit < len(all_g) else None
+        limit = max(1, min(limit, 500))
+        chunk = [bucket[k].model_copy(deep=True) for k in sorted(bucket)[offset:offset + limit]]
+        next_cur = encode_cursor({"offset": offset + limit}) if offset + limit < len(bucket) else None
         return chunk, next_cur
 
     def list_all_guests(self, event_id: str) -> list[Guest]:
-        gmap = self.guests.get(event_id, {})
-        return [gmap[k].model_copy(deep=True) for k in sorted(gmap.keys())]
+        bucket = self.guests.get(event_id, {}).copy()
+        return [bucket[k].model_copy(update={"prefer_with_guest_ids": bucket[k].prefer_with_guest_ids.copy(),
+                                            "avoid_guest_ids": bucket[k].avoid_guest_ids.copy()})
+                for k in sorted(bucket)]
 
     def put_guest(self, event_id: str, guest: Guest) -> Guest:
         self.guests.setdefault(event_id, {})[guest.guest_id] = guest.model_copy(deep=True)
@@ -537,13 +658,17 @@ class InMemoryEventStore:
             raise NotFoundError(f"Snapshot '{ref}' not found.")
         return self.snapshots[ref]
 
-    def claim_idempotency_key(self, organizer_id: str, idempotency_key: str, job_id: str) -> str:
+    def claim_job(self, key: str, job: OptimizationJob) -> str:
         with self._lock:
-            k = (organizer_id, idempotency_key)
-            if k in self.idempotency:
-                return self.idempotency[k]
-            self.idempotency[k] = job_id
-            return job_id
+            k = (job.organizer_id, key)
+            if k not in self.idempotency:
+                self.put_job(job)
+                self.idempotency[k] = job.job_id
+            return self.idempotency[k]
+
+    def attach_execution(self, job: OptimizationJob, arn: str) -> None:
+        with self._lock:
+            self.jobs[job.job_id].execution_arn = arn
 
     def put_job(self, job: OptimizationJob) -> OptimizationJob:
         self.jobs[job.job_id] = job.model_copy(deep=True)
@@ -575,27 +700,46 @@ class InMemoryEventStore:
             job.error_message = error_message
         if diagnostics is not None:
             job.diagnostics = diagnostics
-        self.jobs[job.job_id] = job.model_copy(deep=True)
-        return job
+        with self._lock:
+            current = self.get_job(job.job_id)
+            if current.status in TERMINAL:
+                return current
+            job.execution_arn = current.execution_arn
+            return self.put_job(job)
 
     def next_plan_version(self, event_id: str) -> int:
-        versions = self.plans.get(event_id, {}).keys()
-        return (max(versions) + 1) if versions else 1
+        with self._lock:
+            self._versions[event_id] = self._versions.get(event_id, 0) + 1
+            return self._versions[event_id]
 
     def put_plan(self, event_id: str, plan: SeatingPlan) -> SeatingPlan:
-        self.plans.setdefault(event_id, {})[plan.plan_version] = plan.model_copy(deep=True)
-        return plan
+        with self._lock:
+            self._versions[event_id] = max(self._versions.get(event_id, 0), plan.plan_version)
+            self.plans.setdefault(event_id, {})[plan.plan_version] = _copy_plan(plan)
+            return plan
+
+    def publish(self, job: OptimizationJob, plan: SeatingPlan) -> OptimizationJob:
+        with self._lock:
+            current = self.get_job(job.job_id)
+            if current.status in TERMINAL:
+                return current
+            if self.get_event(job.event_id).event_version != job.snapshot_event_version:
+                return self.update_job(current, JobStatus.STALE, "Event changed before publication")
+            if plan.plan_version in self.plans.get(job.event_id, {}):
+                raise ConflictError("Plan version already exists.")
+            self.put_plan(job.event_id, plan)
+            job.execution_arn = current.execution_arn
+            return self.put_job(job)
 
     def list_plans(self, event_id: str, limit: int = 20) -> list[SeatingPlan]:
-        pmap = self.plans.get(event_id, {})
-        plans = [pmap[v].model_copy(deep=True) for v in sorted(pmap.keys(), reverse=True)]
-        return plans[:limit]
+        pmap = self.plans.get(event_id, {}).copy()
+        return [_copy_plan(pmap[v]) for v in sorted(pmap, reverse=True)[:limit]]
 
     def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
         plan = self.plans.get(event_id, {}).get(plan_version)
         if not plan:
             raise NotFoundError(f"Plan version {plan_version} not found for event '{event_id}'.")
-        return plan.model_copy(deep=True)
+        return _copy_plan(plan)
 
     def put_audit(self, audit: AuditRecord) -> AuditRecord:
         self.audits.setdefault(audit.event_id, []).append(audit.model_copy(deep=True))

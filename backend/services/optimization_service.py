@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from functools import lru_cache
 from typing import Any, Callable
 
 import boto3
@@ -19,6 +20,8 @@ from backend.models.domain import (
     utc_now,
 )
 from backend.repositories.dynamodb_repo import (
+    TERMINAL,
+    ConflictError,
     DynamoEventStore,
     InMemoryEventStore,
     NotFoundError,
@@ -28,16 +31,19 @@ from backend.services.observability import log_event
 from backend.validators.input_validator import validate_problem_input
 from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
 from solver.diagnostics.verifier import compute_disruption_metrics, verify_solution
-from solver.engine import SolveOptions, solve_seating
-from solver.incremental.reoptimizer import solve_incremental
 from solver.models import SolverProblem
 
 StoreType = DynamoEventStore | InMemoryEventStore
 WorkflowStarter = Callable[[str, dict[str, Any]], str]
 
 
+@lru_cache(maxsize=1)
+def _sfn_client():
+    return boto3.client("stepfunctions")
+
+
 def default_sfn_starter(state_machine_arn: str, payload: dict[str, Any]) -> str:
-    client = boto3.client("stepfunctions")
+    client = _sfn_client()
     resp = client.start_execution(
         stateMachineArn=state_machine_arn,
         name=f"job-{payload['job_id']}",
@@ -72,14 +78,22 @@ class OptimizationService:
 
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
         candidate_job_id = f"job-{uuid.uuid4().hex[:12]}"
-        claimed_job_id = self.store.claim_idempotency_key(
-            organizer_id, idempotency_key.strip(), candidate_job_id
-        )
+        job = OptimizationJob(job_id=candidate_job_id, event_id=event_id, organizer_id=organizer_id,
+                              snapshot_event_version=ev.event_version, mode=mode)
+        claimed_job_id = self.store.claim_job(idempotency_key.strip(), job)
         if claimed_job_id != candidate_job_id:
-            existing_job = self.store.get_job(claimed_job_id, organizer_id=organizer_id)
-            log_event("info", "optimization_idempotent_replay", event_id=event_id, job_id=existing_job.job_id)
-            return existing_job, True
+            existing = self.store.get_job(claimed_job_id, organizer_id=organizer_id)
+            if existing.event_id != event_id:
+                raise ConflictError("Idempotency key belongs to another event.")
+            return existing, True
+        try:
+            return self._launch(ev, job, allow_partial, time_limit_seconds)
+        except Exception:
+            self.store.update_job(job, JobStatus.FAILED, "Unable to start optimization")
+            raise
 
+    def _launch(self, ev, job: OptimizationJob, allow_partial: bool, time_limit_seconds: float):
+        event_id, candidate_job_id, mode = job.event_id, job.job_id, job.mode
         guests = self.store.list_all_guests(event_id)
         tables = self.store.list_tables(event_id)
         relationships = self.store.list_relationships(event_id)
@@ -110,19 +124,10 @@ class OptimizationService:
             event_id,
             candidate_job_id,
             "input",
-            problem.model_dump(mode="json"),
+            problem.model_dump(mode="json", exclude_defaults=True),
         )
 
-        job = OptimizationJob(
-            job_id=candidate_job_id,
-            event_id=event_id,
-            organizer_id=organizer_id,
-            snapshot_event_version=ev.event_version,
-            mode=mode,
-            status=JobStatus.QUEUED,
-            stage_message="Queued optimization snapshot",
-            input_snapshot_ref=snapshot_ref,
-        )
+        job.input_snapshot_ref = snapshot_ref
         self.store.put_job(job)
 
         sfn_payload = {
@@ -133,8 +138,8 @@ class OptimizationService:
         }
         if self.state_machine_arn:
             exec_arn = self.workflow_starter(self.state_machine_arn, sfn_payload)
-            job.execution_arn = exec_arn
-            self.store.put_job(job)
+            self.store.attach_execution(job, exec_arn)
+            job = self.store.get_job(job.job_id)
 
         log_event(
             "info",
@@ -145,6 +150,15 @@ class OptimizationService:
         )
         return job, False
 
+    def _publish(self, payload, job, plan, status, message):
+        job.status = status
+        job.stage_message = message
+        job.updated_at = utc_now()
+        job.resulting_plan_version = plan.plan_version
+        job.diagnostics = plan.diagnostics
+        saved = self.store.publish(job, plan)
+        return {**payload, "outcome": saved.status.value, "plan_version": saved.resulting_plan_version}
+
     def step_validate_and_precheck(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Step Functions Task 1: Validate input snapshot and run preliminary feasibility."""
         event_id = payload["event_id"]
@@ -152,6 +166,11 @@ class OptimizationService:
         snapshot_ref = payload["snapshot_ref"]
 
         job = self.store.get_job(job_id)
+        if job.event_id != event_id or job.input_snapshot_ref != snapshot_ref:
+            raise ValidationError("Workflow input does not match the queued job.")
+        if job.status in TERMINAL:
+            return {**payload, "proceed": False, "outcome": job.status.value,
+                    "plan_version": job.resulting_plan_version}
         self.store.update_job(job, JobStatus.VALIDATING, "Validating event snapshot and relationships")
 
         raw_prob = self.store.load_snapshot(snapshot_ref)
@@ -168,6 +187,9 @@ class OptimizationService:
             )
             return {**payload, "proceed": False, "outcome": "FAILED"}
 
+        # Incremental repairs already build and validate the compatibility index.
+        if job.mode == PlanMode.INCREMENTAL and problem.previous_assignments:
+            return {**payload, "proceed": True}
         self.store.update_job(job, JobStatus.PRECHECK, "Running preliminary capacity & constraint checks")
         feasibility = run_preliminary_feasibility_checks(problem)
         if not feasibility.is_feasible:
@@ -181,15 +203,8 @@ class OptimizationService:
                 diagnostics=feasibility.reasons,
                 suggested_resolutions=feasibility.suggestions,
             )
-            self.store.put_plan(event_id, infeasible_plan)
-            self.store.update_job(
-                job,
-                JobStatus.INFEASIBLE,
-                "Preliminary feasibility checks found conflicts",
-                resulting_plan_version=next_ver,
-                diagnostics=feasibility.reasons,
-            )
-            return {**payload, "proceed": False, "outcome": "INFEASIBLE", "plan_version": next_ver}
+            return self._publish({**payload, "proceed": False}, job, infeasible_plan, JobStatus.INFEASIBLE,
+                                 "Preliminary feasibility checks found conflicts")
 
         return {**payload, "proceed": True}
 
@@ -198,13 +213,21 @@ class OptimizationService:
         event_id = payload["event_id"]
         job_id = payload["job_id"]
         snapshot_ref = payload["snapshot_ref"]
-        mode = PlanMode(payload.get("mode", PlanMode.INITIAL.value))
 
         job = self.store.get_job(job_id)
+        if job.event_id != event_id or job.input_snapshot_ref != snapshot_ref:
+            raise ValidationError("Workflow input does not match the queued job.")
+        if job.status in TERMINAL:
+            return {**payload, "proceed": False, "outcome": job.status.value,
+                    "plan_version": job.resulting_plan_version}
+        mode = job.mode
         self.store.update_job(job, JobStatus.SOLVING, "Running OR-Tools CP-SAT optimization engine")
 
         raw_prob = self.store.load_snapshot(snapshot_ref)
         problem = SolverProblem.model_validate(raw_prob)
+
+        from solver.engine import SolveOptions, solve_seating
+        from solver.incremental.reoptimizer import solve_incremental
 
         if mode == PlanMode.INCREMENTAL and problem.previous_assignments:
             plan = solve_incremental(problem, SolveOptions(plan_version=1, mode=mode))
@@ -223,6 +246,9 @@ class OptimizationService:
             job_id=job_id,
             solver_status=plan.solver_status.value,
             execution_ms=plan.execution_ms,
+            tier=plan.reoptimization_tier,
+            moved=plan.disruption_metrics.moved_guests,
+            assigned=len(plan.assignments),
         )
         return {**payload, "result_ref": result_ref}
 
@@ -234,6 +260,11 @@ class OptimizationService:
         result_ref = payload["result_ref"]
 
         job = self.store.get_job(job_id)
+        if job.event_id != event_id or job.input_snapshot_ref != snapshot_ref:
+            raise ValidationError("Workflow input does not match the queued job.")
+        if job.status in TERMINAL:
+            return {**payload, "proceed": False, "outcome": job.status.value,
+                    "plan_version": job.resulting_plan_version}
         self.store.update_job(job, JobStatus.VERIFYING, "Verifying hard constraints and checking event freshness")
 
         current_event = self.store.get_event(event_id)
@@ -277,8 +308,6 @@ class OptimizationService:
 
         plan.plan_version = self.store.next_plan_version(event_id)
         plan.base_event_version = job.snapshot_event_version
-        self.store.put_plan(event_id, plan)
-
         final_job_status = (
             JobStatus.SUCCEEDED
             if plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)
@@ -288,19 +317,17 @@ class OptimizationService:
                 else JobStatus.FAILED
             )
         )
-        self.store.update_job(
-            job,
-            final_job_status,
-            f"Completed with solver status {plan.solver_status.value}",
-            resulting_plan_version=plan.plan_version,
-            diagnostics=plan.diagnostics,
-        )
-        return {**payload, "outcome": final_job_status.value, "plan_version": plan.plan_version}
+        return self._publish(payload, job, plan, final_job_status,
+                             f"Completed with solver status {plan.solver_status.value}")
 
     def step_mark_failed(self, payload: dict[str, Any]) -> dict[str, Any]:
         job_id = payload["job_id"]
         job = self.store.get_job(job_id)
-        err = payload.get("error", "Unhandled optimization workflow error")
+        if job.event_id != payload["event_id"]:
+            raise ValidationError("Workflow event does not match the queued job.")
+        if job.status in TERMINAL:
+            return {**payload, "outcome": job.status.value}
+        err = str(payload.get("error", "Unhandled optimization workflow error"))
         self.store.update_job(job, JobStatus.FAILED, "Optimization workflow failed", error_message=str(err))
         return {**payload, "outcome": "FAILED"}
 
@@ -313,23 +340,18 @@ class OptimizationService:
         if plan.mandatory_violations > 0:
             raise ValidationError("Cannot accept a plan with mandatory constraint violations.")
 
-        updated_ev = self.store.bump_event_version(
-            event_id,
-            ev.event_version,
-            {"accepted_plan_version": plan_version},
-        )
         plan.status = "ACCEPTED"
-        self.store.put_plan(event_id, plan)
-
         # Sync guests' assigned_table_id with accepted plan
         guests = self.store.list_all_guests(event_id)
+        changed = []
         for g in guests:
             new_tid = plan.assignments.get(g.guest_id)
             if g.assigned_table_id != new_tid:
                 g.assigned_table_id = new_tid
                 if not new_tid:
                     g.is_locked = False
-                self.store.put_guest(event_id, g)
+                changed.append(g)
+        updated_ev = self.store.commit_edit(ev, changed, plan)
 
         self.store.put_audit(
             AuditRecord(

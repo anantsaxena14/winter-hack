@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import replace
 
-from solver.constraints.spec import (
-    compatibility_rejection_reason,
-    extract_mandatory_warmth_threshold,
-)
 from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
 from solver.diagnostics.verifier import (
     compute_disruption_metrics,
     compute_satisfaction_score,
+    verify_solution,
 )
 from solver.engine import SolveOptions, solve_seating
 from solver.models import (
@@ -21,51 +19,28 @@ from solver.models import (
     SolverProblem,
     SolverStatus,
 )
-from solver.preprocessing.compatibility import build_compatibility_index
+from solver.objectives.weights import guest_table_affinity_score
+from solver.preprocessing.compatibility import CompatibilityIndex, build_compatibility_index
 
 
-def _identify_affected_guests(problem: SolverProblem) -> tuple[set[str], set[str]]:
-    """Identify guests & tables impacted by additions, removals, table outages, or rule changes."""
-    index = build_compatibility_index(problem)
+def _identify_affected_guests(problem: SolverProblem, index: CompatibilityIndex) -> set[str]:
+    """Identify invalid prior seats, then expand to mandatory groups."""
     prev = problem.previous_assignments
-    confirmed_ids = {g.guest_id for g in index.confirmed_guests}
-
     affected_guests: set[str] = set()
-    affected_tables: set[str] = set()
-    min_warmth = extract_mandatory_warmth_threshold(
-        problem.constraints, problem.min_mandatory_warmth
-    )
-
-    # Tables whose previously assigned guests are no longer confirmed (freed capacity)
-    for gid, prev_tid in prev.items():
-        if gid not in confirmed_ids:
-            affected_tables.add(prev_tid)
-
-    # Check each confirmed guest's previous placement
     table_prev_occupants: dict[str, list[str]] = defaultdict(list)
     for g in index.confirmed_guests:
         gid = g.guest_id
-        prev_tid = prev.get(gid)
-        if not prev_tid:
+        tid = prev.get(gid)
+        if tid is None or tid not in index.compatible_tables[gid]:
             affected_guests.add(gid)
-            continue
-        if prev_tid not in index.table_map:
-            affected_guests.add(gid)
-            affected_tables.add(prev_tid)
-            continue
-        table = index.table_map[prev_tid]
-        if compatibility_rejection_reason(g, table, min_mandatory_warmth=min_warmth) is not None:
-            affected_guests.add(gid)
-            affected_tables.add(prev_tid)
-            continue
-        table_prev_occupants[prev_tid].append(gid)
+        else:
+            table_prev_occupants[tid].append(gid)
 
     # Overloaded capacity or wheelchair slots at any table -> unpin unlocked guests there
     for tid, gids in table_prev_occupants.items():
         table = index.table_map[tid]
         wc_count = sum(1 for gid in gids if index.guest_map[gid].requires_wheelchair)
         if len(gids) > table.capacity or wc_count > table.wheelchair_capacity:
-            affected_tables.add(tid)
             for gid in gids:
                 if not index.guest_map[gid].is_locked:
                     affected_guests.add(gid)
@@ -77,47 +52,76 @@ def _identify_affected_guests(problem: SolverProblem) -> tuple[set[str], set[str
                 affected_guests.add(a)
             if not index.guest_map[b].is_locked:
                 affected_guests.add(b)
-            affected_tables.add(prev[a])
 
     # Mandatory together-components split across tables or containing an affected member
     for comp in index.graph.together_components:
         comp_tables = {prev.get(gid) for gid in comp}
         if len(comp_tables) > 1 or None in comp_tables or any(gid in affected_guests for gid in comp):
             affected_guests.update(comp)
-            for tid in comp_tables:
-                if tid:
-                    affected_tables.add(tid)
 
-    return affected_guests, affected_tables
+    return affected_guests
 
 
-def _with_frozen_guests(
-    problem: SolverProblem,
-    frozen_guest_ids: set[str],
-    time_limit_seconds: float,
-) -> SolverProblem:
-    """Return a cloned problem where unaffected guests are temporarily locked to prior seats."""
-    cloned_guests = []
-    for g in problem.guests:
-        gc = g.model_copy(deep=True)
-        if gc.guest_id in frozen_guest_ids and gc.guest_id in problem.previous_assignments:
-            gc.assigned_table_id = problem.previous_assignments[gc.guest_id]
-            gc.is_locked = True
-        cloned_guests.append(gc)
+def _direct_arrival(problem: SolverProblem, index: CompatibilityIndex, gid: str,
+                    seated: dict[str, str]) -> dict[str, str] | None:
+    """Rank legal spare seats for one arrival without moving an existing guest."""
+    guest = index.guest_map[gid]
+    occupied = Counter(seated.values())
+    wheelchair = Counter(t for g, t in seated.items() if index.guest_map[g].requires_wheelchair)
+    forbidden = {seated.get(b if a == gid else a)
+                 for a, b in index.graph.must_separate_pairs if gid in (a, b)}
+    family_tables = {t for g, t in seated.items()
+                     if guest.family_id and index.guest_map[g].family_id == guest.family_id}
+    friends = Counter()
+    for (a, b), weight in index.graph.prefer_together_pairs.items():
+        if gid in (a, b):
+            friends[seated.get(b if a == gid else a)] += weight
+    weights = problem.weights
+    mean = max(1, round(len(index.confirmed_guests) / len(index.available_tables)))
+    scores = {}
+    for tid in index.compatible_tables[gid]:
+        table = index.table_map[tid]
+        if tid in forbidden or occupied[tid] >= table.capacity:
+            continue
+        if guest.requires_wheelchair and wheelchair[tid] >= table.wheelchair_capacity:
+            continue
+        score = guest_table_affinity_score(guest, table, weights) + friends[tid]
+        if tid in family_tables:
+            score += weights.family_cohesion * 2
+        if weights.balanced_occupancy:
+            balance = max(1, round(weights.balanced_occupancy / 10))
+            score += balance if occupied[tid] < mean else -balance
+        scores[tid] = score
+    if not scores:
+        return None
+    return {**seated, gid: max(scores, key=scores.get)}
 
-    return SolverProblem(
-        event_id=problem.event_id,
-        event_version=problem.event_version,
-        guests=cloned_guests,
-        tables=[t.model_copy(deep=True) for t in problem.tables],
-        relationships=[r.model_copy(deep=True) for r in problem.relationships],
-        constraints=[c.model_copy(deep=True) for c in problem.constraints],
-        weights=problem.weights.model_copy(deep=True),
-        previous_assignments=dict(problem.previous_assignments),
-        allow_partial=problem.allow_partial,
-        min_mandatory_warmth=problem.min_mandatory_warmth,
-        time_limit_seconds=time_limit_seconds,
-    )
+
+def _repair_index(problem: SolverProblem, index: CompatibilityIndex,
+                  affected: set[str], expand: bool) -> CompatibilityIndex | None:
+    """Keep unaffected units at their seats, optionally allowing one relocation into spare space."""
+    prev = problem.previous_assignments
+    fixed = {g.guest_id: prev[g.guest_id] for g in index.confirmed_guests if g.guest_id not in affected}
+    occupied = Counter(fixed.values())
+    spare = {t.table_id for t in index.available_tables if occupied[t.table_id] < t.capacity}
+    # Prefer opening reserved capacity. Allowing every guest to move into
+    # a single ordinary spare seat would reopen nearly the entire wedding.
+    reserved = {t for t in spare if index.table_map[t].is_vip_only}
+    transfers = reserved or spare
+    destinations = spare.copy()
+    domains = {}
+    for gid, current in fixed.items():
+        domains[gid] = [current]
+        if expand and current not in spare:
+            alternatives = [t for t in index.compatible_tables[gid] if t in transfers]
+            if alternatives:
+                domains[gid].extend(alternatives)
+                destinations.add(current)
+    for gid in affected:
+        domains[gid] = [t for t in index.compatible_tables[gid] if t in destinations]
+        if not domains[gid]:
+            return None
+    return replace(index, compatible_tables=domains)
 
 
 def _format_change_summary(
@@ -151,7 +155,21 @@ def solve_incremental(
         return plan
 
     # Pre-check updated problem feasibility before tiered freezing
-    feas = run_preliminary_feasibility_checks(problem)
+    deadline = start_ns / 1e9 + problem.time_limit_seconds
+    index = build_compatibility_index(problem)
+    feas = run_preliminary_feasibility_checks(problem, index=index)
+    if not problem.allow_partial and feas.is_feasible:
+        # Some VIPs are locked or grouped with non-VIPs and cannot use reserved seats.
+        reserved = {t.table_id for t in index.available_tables if t.is_vip_only}
+        if reserved:
+            ordinary = sum(t.capacity for t in index.available_tables if not t.is_vip_only)
+            demand = sum(reserved.isdisjoint(ts) for ts in index.compatible_tables.values())
+            if demand > ordinary:
+                feas.is_feasible = False
+                feas.reasons.append(
+                    f"{demand} guests cannot use VIP-only seats, but only {ordinary} general seats are available."
+                )
+                feas.suggestions.append("Add general seats or release a VIP-only table.")
     if not feas.is_feasible:
         elapsed_ms = int((time.perf_counter_ns() - start_ns) / 1_000_000)
         return SeatingPlan(
@@ -166,116 +184,61 @@ def solve_incremental(
             suggested_resolutions=feas.suggestions,
         )
 
-    index = build_compatibility_index(problem)
     confirmed_ids = {g.guest_id for g in index.confirmed_guests}
     valid_prev_subset = {
         gid: tid
         for gid, tid in problem.previous_assignments.items()
         if gid in confirmed_ids and tid in index.table_map
     }
-    sat_before = compute_satisfaction_score(problem, valid_prev_subset, graph=index.graph)
-
-    affected_guests, affected_tables = _identify_affected_guests(problem)
-    unaffected_ids = confirmed_ids - affected_guests
-
-    # Fast path: nothing affected (only cancellations or unchanged snapshot)
-    selected_plan: SeatingPlan | None = None
+    affected = _identify_affected_guests(problem, index)
+    selected_plan = None
     tier_used = "TIER_1_LOCALIZED"
+    direct = valid_prev_subset if not affected else None
+    if len(affected) == 1 and not problem.allow_partial:
+        gid = next(iter(affected))
+        if gid not in problem.previous_assignments:
+            direct = _direct_arrival(problem, index, gid, valid_prev_subset)
+    if direct is not None and not problem.allow_partial:
+        check = verify_solution(problem, direct, allow_partial=False)
+        if check.is_valid:
+            selected_plan = SeatingPlan(
+                plan_version=opts.plan_version, base_event_version=problem.event_version,
+                mode=PlanMode.INCREMENTAL, solver_status=SolverStatus.FEASIBLE,
+                assignments=direct, satisfaction_score=check.satisfaction_score,
+            )
+    sat_before = (selected_plan.satisfaction_score if selected_plan and not affected else
+                  compute_satisfaction_score(problem, valid_prev_subset, graph=index.graph))
 
-    # --- Tier 1: Strict freeze of all unaffected guests ---
-    tier1_budget = max(1.0, min(problem.time_limit_seconds * 0.25, 2.5))
-    tier1_prob = _with_frozen_guests(
-        problem,
-        unaffected_ids,
-        time_limit_seconds=tier1_budget,
-    )
-    tier1_plan = solve_seating(
-        tier1_prob,
-        SolveOptions(
-            plan_version=opts.plan_version,
-            mode=PlanMode.INCREMENTAL,
-            use_greedy_hint=True,
-            num_workers=opts.num_workers,
-        ),
-    )
-    if (
-        tier1_plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)
-        and tier1_plan.mandatory_violations == 0
-    ):
-        selected_plan = tier1_plan
-        tier_used = "TIER_1_LOCALIZED"
-
-    # --- Tier 2: Expand neighborhood to tables with spare capacity / affected zones ---
-    if selected_plan is None:
-        table_occ: dict[str, int] = defaultdict(int)
-        for gid, tid in valid_prev_subset.items():
-            table_occ[tid] += 1
-
-        # Include tables with free seats, affected tables, and top spare-capacity tables
-        spare_tables = sorted(
-            index.available_tables,
-            key=lambda t: t.capacity - table_occ.get(t.table_id, 0),
-            reverse=True,
-        )
-        neighborhood_tables = set(affected_tables)
-        for t in spare_tables:
-            if table_occ.get(t.table_id, 0) < t.capacity or len(neighborhood_tables) < max(4, len(spare_tables) // 3):
-                neighborhood_tables.add(t.table_id)
-            if len(neighborhood_tables) >= max(6, len(spare_tables) // 2):
+    repair_options = replace(opts, mode=PlanMode.INCREMENTAL, use_symmetry_breaking=False)
+    if not selected_plan and not problem.allow_partial:
+        for expand, fraction in [(False, 0.2), (True, 0.4)]:
+            if time.perf_counter() >= deadline:
+                break
+            restricted = _repair_index(problem, index, affected, expand)
+            if restricted is None:
+                continue
+            limit = min(deadline, time.perf_counter() + min(0.65, problem.time_limit_seconds * fraction))
+            plan = solve_seating(problem, repair_options, _index=restricted,
+                                 _deadline=limit, _restricted=True)
+            if plan.solver_status in (SolverStatus.FEASIBLE, SolverStatus.OPTIMAL) and not plan.mandatory_violations:
+                # The certificate only covers the restricted domains.
+                plan.solver_status = SolverStatus.FEASIBLE
+                plan.objective_bound = None
+                selected_plan = plan
+                if expand:
+                    tier_used = "TIER_2_NEIGHBORHOOD"
                 break
 
-        # Also add tables matching affected guests' preferred zones
-        affected_zones = {
-            index.guest_map[gid].preferred_zone
-            for gid in affected_guests
-            if index.guest_map[gid].preferred_zone
-        }
-        for t in index.available_tables:
-            if t.zone in affected_zones:
-                neighborhood_tables.add(t.table_id)
-
-        tier2_frozen = {
-            gid
-            for gid in unaffected_ids
-            if not index.guest_map[gid].is_locked
-            and problem.previous_assignments.get(gid) not in neighborhood_tables
-        }
-        # Always preserve organizer's own hard locks
-        tier2_budget = max(1.5, min(problem.time_limit_seconds * 0.4, 4.0))
-        tier2_prob = _with_frozen_guests(
-            problem,
-            tier2_frozen,
-            time_limit_seconds=tier2_budget,
-        )
-        tier2_plan = solve_seating(
-            tier2_prob,
-            SolveOptions(
-                plan_version=opts.plan_version,
-                mode=PlanMode.INCREMENTAL,
-                use_greedy_hint=True,
-                num_workers=opts.num_workers,
-            ),
-        )
-        if (
-            tier2_plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)
-            and tier2_plan.mandatory_violations == 0
-        ):
-            selected_plan = tier2_plan
-            tier_used = "TIER_2_NEIGHBORHOOD"
-
-    # --- Tier 3: Full reoptimization fallback (with strong disruption penalty + warm hints) ---
     if selected_plan is None:
-        tier3_plan = solve_seating(
-            problem,
-            SolveOptions(
-                plan_version=opts.plan_version,
-                mode=PlanMode.INCREMENTAL,
-                use_greedy_hint=True,
-                num_workers=opts.num_workers,
-            ),
-        )
-        selected_plan = tier3_plan
         tier_used = "TIER_3_FULL_FALLBACK"
+        if time.perf_counter() >= deadline:
+            selected_plan = SeatingPlan(
+                plan_version=opts.plan_version, base_event_version=problem.event_version,
+                mode=PlanMode.INCREMENTAL, solver_status=SolverStatus.UNKNOWN,
+                diagnostics=["Incremental search budget expired before full reoptimization."],
+            )
+        else:
+            selected_plan = solve_seating(problem, repair_options, _index=index, _deadline=deadline)
 
     total_ms = int((time.perf_counter_ns() - start_ns) / 1_000_000)
     selected_plan.execution_ms = total_ms

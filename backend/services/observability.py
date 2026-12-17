@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import time
+from functools import wraps
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
@@ -98,3 +99,20 @@ def with_backoff(
                 raise
             delay = base_delay_s * (2 ** (attempt - 1)) + random.uniform(0, base_delay_s)
             time.sleep(delay)
+
+def measure_request(kind: str):
+    """Record handler duration and outcomes without logging payloads or raw routes."""
+    def decorate(fn):
+        @wraps(fn)
+        def measured(event, *args, **kwargs):
+            start = time.perf_counter()
+            outcome = "exception"
+            try:
+                result = fn(event, *args, **kwargs)
+                outcome = result.get("statusCode", result.get("outcome", "ok"))
+                return result
+            finally:
+                log_event("info", kind, duration_ms=round((time.perf_counter() - start) * 1000, 2),
+                          outcome=outcome)
+        return measured
+    return decorate

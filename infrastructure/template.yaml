@@ -10,6 +10,11 @@ Parameters:
     AllowedValues:
       - dev
       - prod
+  SolverMemoryMB:
+    Type: Number
+    Default: 1769
+    MinValue: 1024
+    MaxValue: 10240
   AllowedOrigin:
     Type: String
     Default: http://localhost:5173
@@ -192,6 +197,8 @@ Resources:
   # --- Lambda Functions ---
   ApiFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
     DependsOn: ApiFunctionLogGroup
     Properties:
       FunctionName: !Sub "shaadi-api-${Environment}"
@@ -227,6 +234,8 @@ Resources:
 
   WorkflowPrecheckFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
     DependsOn: PrecheckFunctionLogGroup
     Properties:
       FunctionName: !Sub "shaadi-precheck-${Environment}"
@@ -242,12 +251,14 @@ Resources:
 
   SolverFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
     DependsOn: SolverFunctionLogGroup
     Properties:
       FunctionName: !Sub "shaadi-solver-${Environment}"
       CodeUri: ../
       Handler: backend.handlers.workflow_handler.lambda_handler
-      MemorySize: 1769
+      MemorySize: !Ref SolverMemoryMB
       Timeout: 60
       Policies:
         - DynamoDBCrudPolicy:
@@ -257,6 +268,8 @@ Resources:
 
   WorkflowPersistFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
     DependsOn: PersistFunctionLogGroup
     Properties:
       FunctionName: !Sub "shaadi-persist-${Environment}"
@@ -298,6 +311,81 @@ Resources:
       Tags:
         project: shaadi-seating-solver
         environment: !Ref Environment
+
+  SolverErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SolverFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WorkflowFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions:
+        - Name: StateMachineArn
+          Value: !Ref OptimizationStateMachine
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  WriteThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/DynamoDB
+      MetricName: WriteThrottleEvents
+      Dimensions:
+        - Name: TableName
+          Value: !Ref ShaadiSeatingTable
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  ReadThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/DynamoDB
+      MetricName: ReadThrottleEvents
+      Dimensions:
+        - Name: TableName
+          Value: !Ref ShaadiSeatingTable
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
 
 Outputs:
   ApiUrl:

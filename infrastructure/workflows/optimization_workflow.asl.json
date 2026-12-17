@@ -14,7 +14,7 @@
       },
       "Retry": [
         {
-          "ErrorEquals": ["States.TaskFailed", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "ErrorEquals": ["Lambda.SdkClientException", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
           "IntervalSeconds": 1,
           "MaxAttempts": 2,
           "BackoffRate": 2.0
@@ -43,7 +43,7 @@
     "RunSolver": {
       "Type": "Task",
       "Resource": "${SolverFunctionArn}",
-      "TimeoutSeconds": 55,
+      "TimeoutSeconds": 65,
       "Parameters": {
         "task": "solve",
         "event_id.$": "$.event_id",
@@ -53,7 +53,7 @@
       },
       "Retry": [
         {
-          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "ErrorEquals": ["Lambda.SdkClientException", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
           "IntervalSeconds": 2,
           "MaxAttempts": 2,
           "BackoffRate": 2.0
@@ -66,7 +66,18 @@
           "Next": "MarkJobFailed"
         }
       ],
-      "Next": "VerifyAndPersist"
+      "Next": "CheckSolverResult"
+    },
+    "CheckSolverResult": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.result_ref",
+          "IsPresent": true,
+          "Next": "VerifyAndPersist"
+        }
+      ],
+      "Default": "FinishedEarly"
     },
     "VerifyAndPersist": {
       "Type": "Task",
@@ -81,7 +92,7 @@
       },
       "Retry": [
         {
-          "ErrorEquals": ["States.TaskFailed", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "ErrorEquals": ["Lambda.SdkClientException", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
           "IntervalSeconds": 1,
           "MaxAttempts": 2,
           "BackoffRate": 2.0
@@ -105,6 +116,14 @@
         "job_id.$": "$.job_id",
         "error.$": "$.error_info"
       },
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.SdkClientException", "Lambda.ServiceException", "Lambda.TooManyRequestsException"],
+          "MaxAttempts": 2,
+          "IntervalSeconds": 1,
+          "BackoffRate": 2.0
+        }
+      ],
       "Next": "FailedState"
     },
     "FinishedEarly": {
