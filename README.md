@@ -1,6 +1,6 @@
 # Shaadi Seating Solver
 
-**Team:** IV Bits  
+**Team:** IV Bits
 **Event:** WeMakeDevs Winter Hacks (in collaboration with AWS Builder Center)
 
 Constraint-aware, optimized, explainable, and disruption-minimizing seating allocation platform for large Indian winter weddings (~400 guests), powered by **Google OR-Tools CP-SAT**, **React + TypeScript**, and **AWS Serverless** (Amplify, Cognito, API Gateway, Lambda, Step Functions, DynamoDB, CloudWatch).
@@ -58,8 +58,21 @@ npm run dev
 
 ### 3. AWS Configuration
 
-Copy `.env.example` to `.env` (never commit `.env`), and ensure your AWS CLI profile (`shaadi-project`, region `ap-southeast-2`) is authenticated:
+Use the shared **New Project** AWS environment in Sydney (`ap-southeast-2`). The repository uses `shaadi-project` as the local AWS CLI profile name.
+
+From the repository root, create a local `.env` if you do not already have one:
 
 ```powershell
-aws sts get-caller-identity --profile shaadi-project
+Copy-Item .env.example .env
 ```
+
+Keep `.env` out of Git. Open **New Project** in the browser and launch its AWS Console. Use an authorized IAM identity for deployment.
+
+```powershell
+aws login --remote --profile shaadi-project --region ap-southeast-2
+aws sts get-caller-identity --profile shaadi-project --region ap-southeast-2
+```
+
+Open the fresh sign-in link in the browser profile that has the shared project console session. Paste the verification code into the PowerShell prompt that started the login.
+
+Before deploying, confirm that the `Account` in the CLI output matches the account shown in the **New Project** console. Confirm that the `Arn` identifies the IAM user or role authorized to deploy.

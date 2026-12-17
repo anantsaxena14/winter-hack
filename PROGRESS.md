@@ -1,10 +1,10 @@
 # Shaadi Seating Solver — Implementation Progress
 
-**Team:** IV Bits  
-**Repository:** https://github.com/anantsaxena14/winter-hack  
-**Target AWS Region:** `ap-southeast-2` (Sydney)  
+**Team:** IV Bits
+**Repository:** https://github.com/anantsaxena14/winter-hack
+**Target AWS Region:** `ap-southeast-2` (Sydney)
 **AWS Profile:** `shaadi-project`
-
+**Deployment Target:** Shared AWS project **New Project**
 ---
 
 ## Overall Implementation Progress
@@ -14,7 +14,7 @@
 - **Current Phase:** Phase 9 — Security, Reliability and Performance Testing *(Complete)*
 - **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%)
 - **Pending Phases:** Phase 10 (5%), Phase 11 (3%)
-- **Blocked Tasks:** None (Phase 0 SCP blocker resolved by authenticating with `shaadi-project` in `ap-southeast-2`)
+- **Deployment preflight:** Confirm that the `shaadi-project` CLI profile targets the shared **New Project** account and uses an authorized IAM identity.
 - **Next Action:** Obtain user approval & AWS cost review before **Phase 10 — AWS Deployment and End-to-End Validation**
 
 ---
@@ -23,7 +23,7 @@
 
 ### [x] Phase 0 — AWS Authentication and Environment Verification (3%)
 - [x] Connect AWS account securely via `aws login --profile shaadi-project --region ap-southeast-2`
-- [x] Verify `aws sts get-caller-identity` (`AccountFullAccessRole`, Account `249903138000`)
+- [x] Verified CLI identity in the previous AWS environment using `AccountFullAccessRole`.
 - [x] Verify AWS CLI (`2.44.2`), SAM CLI (`1.175.0`), Node (`v24.16.0`), npm (`11.13.0`), Python (`3.12.10`), Git, GitHub CLI (`2.97.0`)
 - [x] Verify service availability in `ap-southeast-2` (CloudFormation, Lambda, Step Functions, DynamoDB, API Gateway v2, Cognito, Amplify, CloudWatch Logs, S3, ECR)
 - [x] Document billing safeguards & temporary session note
@@ -126,7 +126,7 @@
 1. **Pure Solver Decoupling:** `solver/` has zero dependency on `boto3` or AWS services (verified by automated test), enabling fast offline benchmarking and unit testing.
 2. **Single-Table DynamoDB + Optimistic Concurrency:** All event entities share `PK = EVENT#<event_id>` with `GSI1` for organizer event listing, direct job lookup, and plan/table assignment queries; mutations enforce `event_version` conditional writes to prevent stale optimization overwrites.
 3. **React `18.3.1` + `@dnd-kit/core` + Tailwind CSS v4:** Chosen to avoid React 19 peer dependency conflicts with `@dnd-kit/core` while keeping bundle size small and accessible keyboard/pointer drag-and-drop intact.
-4. **Target AWS Region `ap-southeast-2`:** Selected to match the user's active AWS project environment (`shaadi-project`).
+4. **Target AWS Region `ap-southeast-2`:** Deploy the shared **New Project** environment in Sydney using the local `shaadi-project` CLI profile.
 5. **Compact $O(|F|\cdot|T|)$ Family Cohesion + Warm-Start Hints:** Replaced $O(|F|^2\cdot|T|)$ pairwise family variables with tight convex-hull family-table indicators (`fvar <= fam_at_t`), cutting 400-guest peak solver memory from `32.39 MB` to `12.70 MB`, while greedy hints boosted 400-guest satisfaction from `37.81%` to `57.14%` (with `0` hard violations vs. greedy leaving 18 guests unseated).
 6. **Standard Lambda Zip Packaging Verified (`210.16 MB`):** Measured `ortools==9.12.4544` + `pydantic==2.14.4` (`manylinux_2_27_x86_64`, Python 3.12) at `210.16 MB` unzipped, fitting within AWS Lambda's `250 MB` limit without requiring Docker/ECR.
 
@@ -136,5 +136,5 @@
 
 - **Docker not installed locally:** Not needed for current `210.16 MB` Linux wheel packaging (`manylinux_2_27_x86_64`); only required if future dependencies push unzipped size over `250 MB`.
 - **Live AWS deployment pending Phase 10:** Backend integration tests in Phase 6 verify handlers, persistence semantics, and Step Functions task chaining against `InMemoryEventStore`; live AWS stack deployment (`sam deploy`) occurs in Phase 10 after cost review.
-- **AWS Budget:** No AWS Budget alert is configured yet on account `249903138000` (recommended before Phase 10 deployment).
+- **AWS Budget:** Budget alert status for **New Project** is pending verification before Phase 10 deployment.
 - **Git remote push:** Authorized to commit and push to `origin/main` after each completed phase.

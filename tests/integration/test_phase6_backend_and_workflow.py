@@ -100,7 +100,8 @@ def test_pagination_csv_import_export_and_idempotent_workflow() -> None:
 
     def fake_sfn(arn: str, payload: dict[str, Any]) -> str:
         launched_payloads.append(payload)
-        return f"arn:aws:states:ap-southeast-2:249903138000:execution:test:{payload['job_id']}"
+        return f"arn:aws:states:ap-southeast-2:123456789012:execution:test:{payload['job_id']}"
+
 
     opt_svc = OptimizationService(store, workflow_starter=fake_sfn, state_machine_arn="arn:aws:states:test")
     event_id = _seed_event_via_api(store, opt_svc)
