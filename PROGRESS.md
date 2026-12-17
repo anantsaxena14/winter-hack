@@ -9,13 +9,13 @@
 
 ## Overall Implementation Progress
 
-`[███░░░░░░░░░░░░░░░░░] 15%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7%)*
+`[█████░░░░░░░░░░░░░░░] 23%` *(Phase 0: 3% + Phase 1: 5% + Phase 2: 7% + Phase 3: 8%)*
 
-- **Current Phase:** Phase 2 — UI/UX Foundation *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%)
-- **Pending Phases:** Phase 3 (8%), Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
+- **Current Phase:** Phase 3 — Data Modelling and Constraints *(Complete)*
+- **Completed Phases:** Phase 0 (3%), Phase 1 (5%), Phase 2 (7%), Phase 3 (8%)
+- **Pending Phases:** Phase 4 (18%), Phase 5 (10%), Phase 6 (12%), Phase 7 (12%), Phase 8 (10%), Phase 9 (7%), Phase 10 (5%), Phase 11 (3%)
 - **Blocked Tasks:** None (Phase 0 SCP blocker resolved by authenticating with `shaadi-project` in `ap-southeast-2`)
-- **Next Action:** Obtain user approval to begin **Phase 3 — Data Modelling and Constraints**
+- **Next Action:** Obtain user approval to begin **Phase 4 — Core Optimization Engine**
 
 ---
 
@@ -44,7 +44,14 @@
 - [x] Reusable UI primitives (`Primitives.tsx`), layout-matched skeletons (`Skeletons.tsx`), `JobStageStepper.tsx`, and reduced-motion-safe Motion transitions
 - [x] Representative page layouts for all 10 screens (`Auth`, `Events`, `Dashboard`, `Guests`, `Tables`, `Constraints`, `Planner`, `Results`, `History`, `Settings`)
 
-### [ ] Phase 3 — Data Modelling and Constraints (8%)
+### [x] Phase 3 — Data Modelling and Constraints (8%)
+- [x] Define pure solver Pydantic models (`solver/models.py`) and backend domain models (`backend/models/domain.py`)
+- [x] Implement DynamoDB PK/SK/GSI1 key builders, cursor encoding, and Decimal-safe serialization (`backend/repositories/dynamodb_keys.py`)
+- [x] Implement server-side input validation & formula-safe CSV import/export (`backend/validators/input_validator.py`)
+- [x] Implement relationship graph builder with cycle resolution, deduplication, and contradiction checks (`solver/preprocessing/relationship_graph.py`)
+- [x] Define all 11 hard constraints (`solver/constraints/spec.py`) and normalized soft weights (`solver/objectives/weights.py`)
+- [x] Generate reproducible synthetic datasets (`winter_wedding_400.json`, scaling 25–200, 4 infeasible fixtures, `sample_guests.csv`)
+- [x] Add Phase 3 unit test suite (`tests/unit/test_phase3_models_and_validation.py`)
 ### [ ] Phase 4 — Core Optimization Engine (18%)
 ### [ ] Phase 5 — Edge Cases and Infeasibility Handling (10%)
 ### [ ] Phase 6 — AWS Backend and Orchestration (12%)
@@ -65,6 +72,7 @@
 | Phase 2 | Frontend TypeScript typecheck | `npm run typecheck` (`tsc --noEmit`) | **Passed** (0 errors) |
 | Phase 2 | Frontend UI foundation production build | `npm run build` (`tsc -b && vite build`) | **Passed** (2050 modules, built in 2.44s) |
 | Phase 2 | UI foundation & Phase 1 test suite | `.\.venv\Scripts\pytest.exe -v` | **6 passed in 0.90s** |
+| Phase 3 | Data models, DynamoDB keys, validation, graph & datasets | `.\.venv\Scripts\pytest.exe -v` | **13 passed in 1.54s** |
 
 ---
 
