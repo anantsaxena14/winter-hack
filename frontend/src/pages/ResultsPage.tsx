@@ -1,71 +1,171 @@
-import { CheckCircle2, Clock, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock, ShieldCheck, Sparkles, TriangleAlert } from "lucide-react";
 import { JobStageStepper } from "@/components/JobStageStepper";
 import { Badge, Button, Card, SectionHeader, StatCard } from "@/components/Primitives";
+import type { OptimizationJobDto, SeatingPlanDto } from "@/types/api";
 import type { AppRoute } from "@/types/ui";
 
-export function ResultsPage({ onNavigate }: { onNavigate: (route: AppRoute) => void }) {
+interface ResultsPageProps {
+  job: OptimizationJobDto | undefined;
+  candidatePlan: SeatingPlanDto | undefined;
+  acceptedPlanVersion: number | null;
+  onAcceptPlan: (planVersion: number) => void;
+  isAccepting: boolean;
+  onNavigate: (route: AppRoute) => void;
+}
+
+export function ResultsPage({
+  job,
+  candidatePlan,
+  acceptedPlanVersion,
+  onAcceptPlan,
+  isAccepting,
+  onNavigate,
+}: ResultsPageProps) {
+  const stage = job?.status ?? (candidatePlan ? "SUCCEEDED" : "QUEUED");
+  const isAccepted =
+    candidatePlan !== undefined && acceptedPlanVersion === candidatePlan.plan_version;
+  const canAccept =
+    candidatePlan !== undefined &&
+    !isAccepted &&
+    (candidatePlan.solver_status === "OPTIMAL" || candidatePlan.solver_status === "FEASIBLE") &&
+    candidatePlan.mandatory_violations === 0;
+
   return (
     <div className="space-y-6">
       <SectionHeader
         title="Optimization Results & Explainability"
-        subtitle="Solver execution breakdown, CP-SAT optimality bounds, and independent constraint verification."
+        subtitle="Real Step Functions job status, CP-SAT bounds, disruption metrics, and infeasibility diagnostics."
         actions={
-          <Button variant="secondary" onClick={() => onNavigate("planner")}>
-            Inspect in Venue Planner
-          </Button>
+          <>
+            <Button variant="secondary" onClick={() => onNavigate("planner")}>
+              Inspect in Venue Planner
+            </Button>
+            {canAccept ? (
+              <Button
+                icon={<CheckCircle2 className="w-4 h-4" />}
+                disabled={isAccepting}
+                onClick={() => onAcceptPlan(candidatePlan.plan_version)}
+              >
+                {isAccepting ? "Accepting..." : `Accept Plan v${candidatePlan.plan_version}`}
+              </Button>
+            ) : null}
+          </>
         }
       />
 
       <Card className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-editorial text-lg font-semibold">Execution Stage Log</h2>
-          <Badge tone="success" icon={<CheckCircle2 className="w-3.5 h-3.5" />}>
-            Status: OPTIMAL
-          </Badge>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h2 className="font-editorial text-lg font-semibold">Workflow Execution Stage</h2>
+            <p className="text-xs text-[var(--color-text-secondary)]">
+              {job ? `${job.job_id} · ${job.stage_message}` : "Trigger optimization from the header or Dashboard."}
+            </p>
+          </div>
+          {job ? (
+            <Badge
+              tone={
+                job.status === "SUCCEEDED"
+                  ? "success"
+                  : job.status === "INFEASIBLE" || job.status === "FAILED" || job.status === "STALE"
+                    ? "danger"
+                    : "sage"
+              }
+            >
+              {job.status}
+            </Badge>
+          ) : null}
         </div>
-        <JobStageStepper currentStage="SUCCEEDED" />
+        <JobStageStepper currentStage={stage} />
       </Card>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Satisfaction Score" value="93%" detail="Weighted soft preference attainment" tone="sage" icon={<Sparkles className="w-4 h-4" />} />
-        <StatCard label="Mandatory Violations" value="0" detail="Independently verified post-solve" tone="success" icon={<ShieldCheck className="w-4 h-4" />} />
-        <StatCard label="Solver Runtime" value="1.42s" detail="CP-SAT warm-started from Plan v2" icon={<Clock className="w-4 h-4" />} />
-        <StatCard label="Existing Seats Preserved" value="97.4%" detail="Only 10 guests moved for 5 new RSVPs" tone="success" icon={<CheckCircle2 className="w-4 h-4" />} />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card className="space-y-3">
-          <h2 className="font-editorial text-lg font-semibold">Objective &amp; Preference Breakdown</h2>
-          <div className="space-y-2.5 text-sm">
-            {[
-              { label: "Family Cohesion (Normalized)", score: "96%" },
-              { label: "Elderly Warmth Placement", score: "98%" },
-              { label: "VIP & Stage Proximity", score: "91%" },
-              { label: "Existing Assignment Stability", score: "97%" },
-            ].map((row) => (
-              <div key={row.label} className="flex items-center justify-between py-2 border-b border-[var(--color-border)] last:border-b-0">
-                <span className="text-[var(--color-text-secondary)]">{row.label}</span>
-                <span className="font-semibold tabular-nums">{row.score}</span>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        <Card className="space-y-3">
-          <h2 className="font-editorial text-lg font-semibold">Infeasibility &amp; Conflict Diagnostics Preview</h2>
-          <p className="text-xs text-[var(--color-text-secondary)]">
-            When an event cannot satisfy every hard constraint, the solver never relaxes rules silently—it surfaces exact causes and actionable options:
+      {job?.status === "STALE" ? (
+        <Card className="bg-[var(--color-warning-bg)] border-[var(--color-warning-border)] space-y-2">
+          <p className="text-sm font-semibold text-[var(--color-warning-text)] flex items-center gap-2">
+            <TriangleAlert className="w-4 h-4" /> Stale Optimization Discarded
           </p>
-          <div className="p-3.5 rounded-[var(--radius-sm)] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs text-[var(--color-warning-text)] space-y-1.5">
-            <p className="font-semibold flex items-center gap-1.5">
-              <TriangleAlert className="w-4 h-4" /> Example Diagnostic (When Triggered)
-            </p>
-            <p>
-              “8 confirmed wheelchair guests require accessible seating, but only 6 wheelchair positions are available in warm indoor zones. Suggested actions: enable 2 wheelchair slots at Cedar Indoor 4, or switch to partial-plan mode.”
-            </p>
-          </div>
+          <p className="text-xs text-[var(--color-warning-text)]">
+            {job.error_message || "The event was modified while the solver was running. Re-run optimization on the latest snapshot."}
+          </p>
         </Card>
-      </div>
+      ) : null}
+
+      {candidatePlan ? (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard
+              label="Solver Status"
+              value={candidatePlan.solver_status}
+              detail={isAccepted ? `Accepted Plan v${candidatePlan.plan_version}` : `Candidate Plan v${candidatePlan.plan_version}`}
+              tone={candidatePlan.solver_status === "INFEASIBLE" ? "danger" : "success"}
+              icon={<CheckCircle2 className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Satisfaction Score"
+              value={`${candidatePlan.satisfaction_score}%`}
+              detail={
+                candidatePlan.objective_value !== null
+                  ? `Obj ${candidatePlan.objective_value} / Bound ${candidatePlan.objective_bound}`
+                  : "Weighted preference score"
+              }
+              tone="sage"
+              icon={<Sparkles className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Mandatory Violations"
+              value={candidatePlan.mandatory_violations}
+              detail="Verified independently post-solve"
+              tone={candidatePlan.mandatory_violations === 0 ? "success" : "danger"}
+              icon={<ShieldCheck className="w-4 h-4" />}
+            />
+            <StatCard
+              label="Seats Preserved"
+              value={`${candidatePlan.disruption_metrics.preserved_pct}%`}
+              detail={`${(candidatePlan.execution_ms / 1000).toFixed(2)}s · ${candidatePlan.disruption_metrics.moved_guests} moved`}
+              icon={<Clock className="w-4 h-4" />}
+            />
+          </div>
+
+          {candidatePlan.diagnostics.length > 0 || candidatePlan.suggested_resolutions.length > 0 ? (
+            <Card className="bg-[var(--color-danger-bg)] border-[var(--color-danger-border)] space-y-3">
+              <h2 className="font-editorial text-lg font-semibold text-[var(--color-danger-text)] flex items-center gap-2">
+                <AlertCircle className="w-4 h-4" /> Conflict &amp; Infeasibility Explanation
+              </h2>
+              <ul className="list-disc pl-5 space-y-1 text-xs text-[var(--color-danger-text)]">
+                {candidatePlan.diagnostics.map((d, i) => (
+                  <li key={i}>{d}</li>
+                ))}
+              </ul>
+              {candidatePlan.suggested_resolutions.length > 0 ? (
+                <div className="pt-2 border-t border-[var(--color-danger-border)]">
+                  <p className="text-xs font-semibold text-[var(--color-text-primary)] mb-1">
+                    Actionable Suggestions (Mandatory rules are never relaxed automatically):
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1 text-xs text-[var(--color-text-secondary)]">
+                    {candidatePlan.suggested_resolutions.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {Object.keys(candidatePlan.unassigned_guests).length > 0 ? (
+            <Card className="space-y-3">
+              <h2 className="font-editorial text-lg font-semibold">
+                Unassigned Guests in Partial-Plan Mode ({Object.keys(candidatePlan.unassigned_guests).length})
+              </h2>
+              <div className="space-y-1.5 text-xs">
+                {Object.entries(candidatePlan.unassigned_guests).map(([gid, reason]) => (
+                  <div key={gid} className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]">
+                    <strong>{gid}:</strong> {reason}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

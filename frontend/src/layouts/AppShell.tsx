@@ -16,7 +16,9 @@ import {
   X,
 } from "lucide-react";
 import { Badge, Button } from "@/components/Primitives";
-import type { AppRoute, PreviewEvent } from "@/types/ui";
+import type { AuthSession } from "@/services/auth";
+import type { EventDto } from "@/types/api";
+import type { AppRoute } from "@/types/ui";
 
 interface NavItem {
   id: AppRoute;
@@ -41,12 +43,14 @@ const NAV_ITEMS: NavItem[] = [
 interface AppShellProps {
   activeRoute: AppRoute;
   onNavigate: (route: AppRoute) => void;
-  events: PreviewEvent[];
-  activeEvent: PreviewEvent;
+  events: EventDto[];
+  activeEventId: string | null;
   onSelectEvent: (eventId: string) => void;
   showSkeletons: boolean;
   onToggleSkeletons: () => void;
   onGeneratePlan: () => void;
+  isOptimizing: boolean;
+  session: AuthSession | null;
   children: ReactNode;
 }
 
@@ -54,11 +58,13 @@ export function AppShell({
   activeRoute,
   onNavigate,
   events,
-  activeEvent,
+  activeEventId,
   onSelectEvent,
   showSkeletons,
   onToggleSkeletons,
   onGeneratePlan,
+  isOptimizing,
+  session,
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -104,7 +110,7 @@ export function AppShell({
               <p className="font-editorial text-base font-semibold leading-tight text-[var(--color-text-primary)]">
                 Shaadi Seating
               </p>
-              <p className="text-[11px] text-[var(--color-text-muted)]">Winter Wedding Solver</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">OR-Tools CP-SAT</p>
             </div>
           </div>
         </div>
@@ -116,12 +122,12 @@ export function AppShell({
         </nav>
       </div>
 
-      <div className="pt-4 border-t border-[var(--color-border)] px-2 space-y-2">
-        <Badge tone="sage" className="w-full justify-center">
-          UI Foundation Preview
+      <div className="pt-4 border-t border-[var(--color-border)] px-2 space-y-1.5">
+        <Badge tone={session?.mode === "cognito" ? "success" : "sage"} className="w-full justify-center">
+          {session?.mode === "cognito" ? "Cognito Connected" : "Local Dev API"}
         </Badge>
-        <p className="text-[11px] text-[var(--color-text-muted)] text-center">
-          Team IV Bits · Phase 2
+        <p className="text-[11px] text-[var(--color-text-muted)] text-center truncate">
+          {session?.email || "Not signed in"}
         </p>
       </div>
     </div>
@@ -129,12 +135,10 @@ export function AppShell({
 
   return (
     <div className="min-h-screen flex bg-[var(--color-canvas)] text-[var(--color-text-primary)]">
-      {/* Desktop Sidebar */}
       <aside className="hidden md:block w-64 shrink-0 border-r border-[var(--color-border)] bg-[var(--color-surface)]">
         <div className="sticky top-0 h-screen overflow-y-auto">{sidebarContent}</div>
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileMenuOpen ? (
         <div className="fixed inset-0 z-40 md:hidden flex">
           <div
@@ -158,7 +162,6 @@ export function AppShell({
         </div>
       ) : null}
 
-      {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur-xs border-b border-[var(--color-border)] px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -176,15 +179,20 @@ export function AppShell({
             </label>
             <select
               id="active-event-select"
-              value={activeEvent.id}
+              value={activeEventId || ""}
               onChange={(e) => onSelectEvent(e.target.value)}
+              disabled={events.length === 0}
               className="h-9 max-w-[260px] sm:max-w-xs truncate rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 text-sm font-medium text-[var(--color-text-primary)]"
             >
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.name}
-                </option>
-              ))}
+              {events.length === 0 ? (
+                <option value="">No events yet</option>
+              ) : (
+                events.map((ev) => (
+                  <option key={ev.event_id} value={ev.event_id}>
+                    {ev.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -196,8 +204,7 @@ export function AppShell({
               onClick={onToggleSkeletons}
               aria-pressed={showSkeletons}
             >
-              <span className="hidden sm:inline">{showSkeletons ? "Hide Skeletons" : "Preview Skeletons"}</span>
-              <span className="sm:hidden">Skeletons</span>
+              <span className="hidden sm:inline">{showSkeletons ? "Hide Skeletons" : "Skeletons"}</span>
             </Button>
 
             <Button
@@ -205,9 +212,12 @@ export function AppShell({
               size="md"
               icon={<Play className="w-3.5 h-3.5" />}
               onClick={onGeneratePlan}
+              disabled={!activeEventId || isOptimizing}
             >
-              <span className="hidden sm:inline">Generate Seating Plan</span>
-              <span className="sm:hidden">Optimize</span>
+              <span className="hidden sm:inline">
+                {isOptimizing ? "Optimizing..." : "Generate Seating Plan"}
+              </span>
+              <span className="sm:hidden">{isOptimizing ? "Running" : "Optimize"}</span>
             </Button>
           </div>
         </header>

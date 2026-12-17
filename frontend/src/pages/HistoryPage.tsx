@@ -1,13 +1,27 @@
 import { CheckCircle2, Clock, RotateCcw } from "lucide-react";
 import { Badge, Button, Card, SectionHeader } from "@/components/Primitives";
 import { HistorySkeleton } from "@/components/Skeletons";
-import { PREVIEW_PLAN_HISTORY } from "@/features/preview/samplePreviewData";
+import { usePlans } from "@/hooks/useSeatingApi";
 
-export function HistoryPage({ showSkeletons }: { showSkeletons: boolean }) {
-  if (showSkeletons) {
+export function HistoryPage({
+  eventId,
+  acceptedPlanVersion,
+  onAcceptPlan,
+  isAccepting,
+  showSkeletons,
+}: {
+  eventId: string | null;
+  acceptedPlanVersion: number | null;
+  onAcceptPlan: (planVersion: number) => void;
+  isAccepting: boolean;
+  showSkeletons: boolean;
+}) {
+  const { data: plans = [], isLoading } = usePlans(eventId);
+
+  if (showSkeletons || isLoading) {
     return (
       <div className="space-y-6">
-        <SectionHeader title="Seating History & Change Comparison" subtitle="Compare plan versions, preview diffs, and roll back safely." />
+        <SectionHeader title="Seating History & Change Comparison" subtitle="Compare plan versions and roll back safely." />
         <HistorySkeleton />
       </div>
     );
@@ -16,62 +30,85 @@ export function HistoryPage({ showSkeletons }: { showSkeletons: boolean }) {
   return (
     <div className="space-y-6">
       <SectionHeader
-        title="Seating History & Change Comparison"
-        subtitle="Versioned plans are never overwritten silently. Review disruption metrics before accepting or rolling back."
+        title={`Seating History & Change Comparison (${plans.length})`}
+        subtitle="Versioned plans are immutable snapshots. Review disruption metrics before promoting or rolling back."
       />
 
-      <div className="space-y-4">
-        {PREVIEW_PLAN_HISTORY.map((plan) => (
-          <Card key={plan.version} className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="font-editorial text-lg font-semibold">Plan Version v{plan.version}</h2>
-                <Badge tone={plan.isActive ? "success" : "neutral"} icon={plan.isActive ? <CheckCircle2 className="w-3 h-3" /> : undefined}>
-                  {plan.isActive ? "Accepted Plan" : "Archived"}
-                </Badge>
-                <Badge tone="sage">{plan.mode}</Badge>
-                <Badge tone="info">{plan.solverStatus}</Badge>
-              </div>
-              <span className="text-xs text-[var(--color-text-muted)] flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5" /> {plan.createdAt} · {(plan.executionMs / 1000).toFixed(2)}s
-              </span>
-            </div>
+      {plans.length === 0 ? (
+        <Card className="text-sm text-[var(--color-text-secondary)]">
+          No optimization plans generated yet for this event.
+        </Card>
+      ) : (
+        <div className="space-y-4">
+          {plans.map((plan) => {
+            const isAccepted = plan.plan_version === acceptedPlanVersion;
+            const canPromote =
+              !isAccepted &&
+              (plan.solver_status === "OPTIMAL" || plan.solver_status === "FEASIBLE") &&
+              plan.mandatory_violations === 0;
 
-            <p className="text-sm text-[var(--color-text-secondary)]">{plan.summary}</p>
+            return (
+              <Card key={plan.plan_version} className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="font-editorial text-lg font-semibold">
+                      Plan Version v{plan.plan_version}
+                    </h2>
+                    <Badge
+                      tone={isAccepted ? "success" : plan.solver_status === "INFEASIBLE" ? "danger" : "neutral"}
+                      icon={isAccepted ? <CheckCircle2 className="w-3 h-3" /> : undefined}
+                    >
+                      {isAccepted ? "Accepted Plan" : plan.status}
+                    </Badge>
+                    <Badge tone="sage">{plan.mode}</Badge>
+                    <Badge tone="info">{plan.solver_status}</Badge>
+                  </div>
+                  <span className="text-xs text-[var(--color-text-muted)] flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" /> Base Event v{plan.base_event_version} · {(plan.execution_ms / 1000).toFixed(2)}s
+                  </span>
+                </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Satisfaction</p>
-                <p className="mt-0.5 font-semibold text-sm tabular-nums">{plan.satisfactionScore}%</p>
-              </div>
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Preserved</p>
-                <p className="mt-0.5 font-semibold text-sm tabular-nums">{plan.preservedPct}%</p>
-              </div>
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Moved Guests</p>
-                <p className="mt-0.5 font-semibold text-sm tabular-nums">{plan.movedGuests}</p>
-              </div>
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Newly Seated</p>
-                <p className="mt-0.5 font-semibold text-sm tabular-nums">+{plan.newlyAssigned}</p>
-              </div>
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Cancelled Out</p>
-                <p className="mt-0.5 font-semibold text-sm tabular-nums">-{plan.removedGuests}</p>
-              </div>
-            </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+                  <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                    <p className="text-[var(--color-text-muted)]">Satisfaction</p>
+                    <p className="mt-0.5 font-semibold text-sm tabular-nums">{plan.satisfaction_score}%</p>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                    <p className="text-[var(--color-text-muted)]">Preserved</p>
+                    <p className="mt-0.5 font-semibold text-sm tabular-nums">{plan.disruption_metrics.preserved_pct}%</p>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                    <p className="text-[var(--color-text-muted)]">Moved Guests</p>
+                    <p className="mt-0.5 font-semibold text-sm tabular-nums">{plan.disruption_metrics.moved_guests}</p>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                    <p className="text-[var(--color-text-muted)]">Newly Seated</p>
+                    <p className="mt-0.5 font-semibold text-sm tabular-nums">+{plan.disruption_metrics.newly_assigned}</p>
+                  </div>
+                  <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                    <p className="text-[var(--color-text-muted)]">Removed</p>
+                    <p className="mt-0.5 font-semibold text-sm tabular-nums">-{plan.disruption_metrics.removed_guests}</p>
+                  </div>
+                </div>
 
-            {!plan.isActive ? (
-              <div className="flex justify-end">
-                <Button variant="secondary" size="sm" icon={<RotateCcw className="w-3.5 h-3.5" />}>
-                  Preview &amp; Roll Back to v{plan.version}
-                </Button>
-              </div>
-            ) : null}
-          </Card>
-        ))}
-      </div>
+                {canPromote ? (
+                  <div className="flex justify-end">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isAccepting}
+                      icon={<RotateCcw className="w-3.5 h-3.5" />}
+                      onClick={() => onAcceptPlan(plan.plan_version)}
+                    >
+                      Accept / Roll Back to v{plan.plan_version}
+                    </Button>
+                  </div>
+                ) : null}
+              </Card>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

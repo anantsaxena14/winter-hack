@@ -1,16 +1,73 @@
-import { Save } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus, Save, X } from "lucide-react";
 import { Badge, Button, Card, SectionHeader } from "@/components/Primitives";
-import { PREVIEW_ZONES } from "@/features/preview/samplePreviewData";
-import type { PreviewEvent } from "@/types/ui";
+import { seatingApi } from "@/services/api";
+import type { EventDto } from "@/types/api";
 
-export function SettingsPage({ event }: { event: PreviewEvent }) {
+export function SettingsPage({ event }: { event: EventDto | undefined }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(event?.name || "");
+  const [venue, setVenue] = useState(event?.venue || "");
+  const [capacity, setCapacity] = useState(event?.target_capacity || 420);
+  const [zones, setZones] = useState<string[]>(event?.zones || []);
+  const [newZone, setNewZone] = useState("");
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (event) {
+      setName(event.name);
+      setVenue(event.venue);
+      setCapacity(event.target_capacity);
+      setZones(event.zones);
+    }
+  }, [event]);
+
+  const updateMut = useMutation({
+    mutationFn: () =>
+      seatingApi.updateEvent(event!.event_id, event!.event_version, {
+        name: name.trim(),
+        venue: venue.trim(),
+        target_capacity: Number(capacity),
+        zones,
+      }),
+    onSuccess: (updated) => {
+      setSavedNotice(`Saved settings (Event v${updated.event_version}).`);
+      qc.invalidateQueries({ queryKey: ["event-summary", event?.event_id] });
+      qc.invalidateQueries({ queryKey: ["events"] });
+    },
+  });
+
+  if (!event) {
+    return <Card className="text-sm text-[var(--color-text-secondary)]">Select an event to edit settings.</Card>;
+  }
+
   return (
     <div className="space-y-6">
       <SectionHeader
         title="Event Settings"
-        subtitle="Configure venue zones, solver runtime budgets, partial-plan behavior, and event metadata."
-        actions={<Button icon={<Save className="w-4 h-4" />}>Save Settings</Button>}
+        subtitle={`Configure venue capacity and custom zones (Optimistic concurrency version: v${event.event_version}).`}
+        actions={
+          <Button
+            icon={<Save className="w-4 h-4" />}
+            disabled={updateMut.isPending}
+            onClick={() => updateMut.mutate()}
+          >
+            {updateMut.isPending ? "Saving..." : "Save Settings"}
+          </Button>
+        }
       />
+
+      {savedNotice ? (
+        <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--color-success-bg)] border border-[var(--color-success-border)] text-xs text-[var(--color-success-text)]">
+          {savedNotice}
+        </div>
+      ) : null}
+      {updateMut.error ? (
+        <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--color-danger-bg)] border border-[var(--color-danger-border)] text-xs text-[var(--color-danger-text)]">
+          {updateMut.error.message}
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="space-y-4">
@@ -23,7 +80,8 @@ export function SettingsPage({ event }: { event: PreviewEvent }) {
               <input
                 id="set-name"
                 type="text"
-                defaultValue={event.name}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
                 className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
               />
             </div>
@@ -34,53 +92,64 @@ export function SettingsPage({ event }: { event: PreviewEvent }) {
               <input
                 id="set-venue"
                 type="text"
-                defaultValue={event.venue}
+                value={venue}
+                onChange={(e) => setVenue(e.target.value)}
                 className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
               />
             </div>
-            <div className="space-y-1.5">
-              <p className="text-xs font-medium text-[var(--color-text-secondary)]">
-                Configured Venue Zones
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {PREVIEW_ZONES.map((z) => (
-                  <Badge key={z} tone="sage">
-                    {z}
-                  </Badge>
-                ))}
-              </div>
+            <div className="space-y-1">
+              <label htmlFor="set-cap" className="text-xs font-medium text-[var(--color-text-secondary)]">
+                Target Venue Capacity
+              </label>
+              <input
+                id="set-cap"
+                type="number"
+                value={capacity}
+                onChange={(e) => setCapacity(Number(e.target.value))}
+                className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+              />
             </div>
           </div>
         </Card>
 
         <Card className="space-y-4">
-          <h2 className="font-editorial text-lg font-semibold">Solver &amp; Policy Defaults</h2>
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <label htmlFor="set-timelimit" className="text-xs font-medium text-[var(--color-text-secondary)]">
-                CP-SAT Solver Time Limit (seconds)
-              </label>
-              <input
-                id="set-timelimit"
-                type="number"
-                defaultValue={15}
-                min={3}
-                max={45}
-                className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
-              />
-            </div>
-            <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
-              <input type="checkbox" className="mt-1 accent-[var(--color-sage-strong)]" />
-              <span className="text-xs text-[var(--color-text-secondary)]">
-                Allow explicit <strong>Partial-Plan Mode</strong> when total confirmed guests exceed capacity (unassigned guests remain clearly listed; mandatory rules are never relaxed).
-              </span>
-            </label>
-            <label className="flex items-start gap-2.5 cursor-pointer">
-              <input type="checkbox" defaultChecked className="mt-1 accent-[var(--color-sage-strong)]" />
-              <span className="text-xs text-[var(--color-text-secondary)]">
-                Require organizer confirmation before promoting a newly optimized plan to active status.
-              </span>
-            </label>
+          <h2 className="font-editorial text-lg font-semibold">Configurable Seating Zones</h2>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newZone}
+              onChange={(e) => setNewZone(e.target.value)}
+              placeholder="Add custom zone..."
+              className="flex-1 h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+            />
+            <Button
+              variant="secondary"
+              icon={<Plus className="w-4 h-4" />}
+              onClick={() => {
+                const z = newZone.trim();
+                if (z && !zones.includes(z)) {
+                  setZones([...zones, z]);
+                  setNewZone("");
+                }
+              }}
+            >
+              Add
+            </Button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {zones.map((z) => (
+              <Badge key={z} tone="sage">
+                <span>{z}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${z}`}
+                  onClick={() => setZones(zones.filter((item) => item !== z))}
+                  className="ml-1 hover:text-[var(--color-danger-text)] cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </Badge>
+            ))}
           </div>
         </Card>
       </div>

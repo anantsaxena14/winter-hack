@@ -1,13 +1,68 @@
-import { Accessibility, Crown, Flame, Plus, TriangleAlert, Wind } from "lucide-react";
-import { Badge, Button, Card, SectionHeader } from "@/components/Primitives";
+import { useState } from "react";
+import { Accessibility, Crown, Flame, Plus, Trash2, Wind } from "lucide-react";
+import { Badge, Button, Card, Modal, SectionHeader } from "@/components/Primitives";
 import { TableListSkeleton } from "@/components/Skeletons";
-import { PREVIEW_TABLES, PREVIEW_ZONES } from "@/features/preview/samplePreviewData";
+import { useTableMutations, useTables } from "@/hooks/useSeatingApi";
+import type { SeatingPlanDto, TableDto } from "@/types/api";
 
-export function TablesPage({ showSkeletons }: { showSkeletons: boolean }) {
-  if (showSkeletons) {
+export function TablesPage({
+  eventId,
+  zones,
+  activePlan,
+  showSkeletons,
+}: {
+  eventId: string | null;
+  zones: string[];
+  activePlan: SeatingPlanDto | null;
+  showSkeletons: boolean;
+}) {
+  const { data: tables = [], isLoading } = useTables(eventId);
+  const { createTable, patchTable, deleteTable } = useTableMutations(eventId);
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [zone, setZone] = useState(zones[0] || "Warm Indoor Pavilion");
+  const [capacity, setCapacity] = useState(10);
+  const [wcCapacity, setWcCapacity] = useState(1);
+  const [warmth, setWarmth] = useState(4);
+  const [isVipOnly, setIsVipOnly] = useState(false);
+
+  const occByTable: Record<string, number> = {};
+  if (activePlan) {
+    Object.values(activePlan.assignments).forEach((tid) => {
+      occByTable[tid] = (occByTable[tid] || 0) + 1;
+    });
+  }
+
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    const idx = tables.length + 1;
+    createTable.mutate(
+      {
+        table_id: `T-${Date.now().toString(36).toUpperCase()}`,
+        name: name.trim(),
+        capacity: Number(capacity),
+        wheelchair_capacity: Number(wcCapacity),
+        zone,
+        warmth_rating: Number(warmth),
+        is_vip_only: isVipOnly,
+        x: 100 + ((idx - 1) % 6) * 140,
+        y: 100 + Math.floor((idx - 1) / 6) * 140,
+      },
+      {
+        onSuccess: () => {
+          setAddOpen(false);
+          setName("");
+        },
+      }
+    );
+  };
+
+  if (showSkeletons || isLoading) {
     return (
       <div className="space-y-6">
-        <SectionHeader title="Tables & Venue Zones" subtitle="Configure seating capacity, warmth, and accessibility." />
+        <SectionHeader title="Tables & Venue Zones" subtitle="Configure capacities, warmth, and accessibility." />
         <TableListSkeleton rows={6} />
       </div>
     );
@@ -16,71 +71,152 @@ export function TablesPage({ showSkeletons }: { showSkeletons: boolean }) {
   return (
     <div className="space-y-6">
       <SectionHeader
-        title="Tables & Venue Zones"
-        subtitle="Configure table capacities, wheelchair slots, warmth ratings, and entrance draught exposure."
-        actions={<Button icon={<Plus className="w-4 h-4" />}>Add Table</Button>}
+        title={`Tables & Venue Zones (${tables.length})`}
+        subtitle="Configure capacities, wheelchair slots, warmth ratings, availability, and VIP designation."
+        actions={
+          <Button icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
+            Add Table
+          </Button>
+        }
       />
 
       <div className="flex flex-wrap gap-2">
-        {PREVIEW_ZONES.map((zone) => (
-          <Badge key={zone} tone="neutral">
-            {zone}
+        {zones.map((z) => (
+          <Badge key={z} tone="neutral">
+            {z}
           </Badge>
         ))}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {PREVIEW_TABLES.map((t) => (
-          <Card key={t.id} className="space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="font-semibold text-[var(--color-text-primary)]">{t.name}</h2>
-                <p className="text-xs text-[var(--color-text-secondary)]">{t.zone}</p>
+        {tables.map((t: TableDto) => {
+          const occ = occByTable[t.table_id] || 0;
+          return (
+            <Card key={t.table_id} className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-semibold text-[var(--color-text-primary)]">{t.name}</h2>
+                  <p className="text-xs text-[var(--color-text-secondary)]">
+                    {t.table_id} · {t.zone}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchTable.mutate({
+                      tableId: t.table_id,
+                      patch: { is_available: !t.is_available },
+                    })
+                  }
+                  className="cursor-pointer"
+                >
+                  <Badge tone={t.is_available ? "success" : "danger"}>
+                    {t.is_available ? "Available" : "Unavailable"}
+                  </Badge>
+                </button>
               </div>
-              <Badge tone={t.isAvailable ? "success" : "danger"}>
-                {t.isAvailable ? "Available" : "Unavailable"}
-              </Badge>
-            </div>
 
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Occupancy</p>
-                <p className="mt-0.5 font-semibold text-sm tabular-nums">
-                  {t.assignedGuestIds.length} / {t.capacity} seats
-                </p>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                  <p className="text-[var(--color-text-muted)]">Occupancy</p>
+                  <p className="mt-0.5 font-semibold text-sm tabular-nums">
+                    {occ} / {t.capacity} seats
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
+                  <p className="text-[var(--color-text-muted)]">Warmth Rating</p>
+                  <p className="mt-0.5 font-semibold text-sm flex items-center gap-1">
+                    <Flame className="w-3.5 h-3.5 text-[var(--color-warning-text)]" />
+                    {t.warmth_rating} / 5
+                  </p>
+                </div>
               </div>
-              <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
-                <p className="text-[var(--color-text-muted)]">Warmth Rating</p>
-                <p className="mt-0.5 font-semibold text-sm flex items-center gap-1">
-                  <Flame className="w-3.5 h-3.5 text-[var(--color-warning-text)]" />
-                  {t.warmthRating} / 5
-                </p>
-              </div>
-            </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              <Badge tone="info" icon={<Accessibility className="w-3 h-3" />}>
-                {t.wheelchairCapacity} Wheelchair
-              </Badge>
-              <Badge tone={t.draughtExposure === "HIGH" ? "warning" : "neutral"} icon={<Wind className="w-3 h-3" />}>
-                {t.draughtExposure} Draught
-              </Badge>
-              {t.isVipOnly ? (
-                <Badge tone="sage" icon={<Crown className="w-3 h-3" />}>
-                  VIP
-                </Badge>
-              ) : null}
-            </div>
-
-            {t.hasWarning ? (
-              <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs text-[var(--color-warning-text)]">
-                <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{t.hasWarning}</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge tone="info" icon={<Accessibility className="w-3 h-3" />}>
+                    {t.wheelchair_capacity} WC
+                  </Badge>
+                  <Badge tone={t.draught_exposure === "HIGH" ? "warning" : "neutral"} icon={<Wind className="w-3 h-3" />}>
+                    {t.draught_exposure}
+                  </Badge>
+                  {t.is_vip_only ? (
+                    <Badge tone="sage" icon={<Crown className="w-3 h-3" />}>
+                      VIP
+                    </Badge>
+                  ) : null}
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Delete ${t.name}`}
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                  onClick={() => deleteTable.mutate(t.table_id)}
+                />
               </div>
-            ) : null}
-          </Card>
-        ))}
+            </Card>
+          );
+        })}
       </div>
+
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Add Venue Table">
+        <form className="space-y-4" onSubmit={handleCreate}>
+          <div className="space-y-1">
+            <label htmlFor="t-name" className="text-xs font-medium text-[var(--color-text-secondary)]">
+              Table Name
+            </label>
+            <input
+              id="t-name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Lotus Heated Table"
+              className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="t-zone" className="text-xs font-medium text-[var(--color-text-secondary)]">
+              Venue Zone
+            </label>
+            <select
+              id="t-zone"
+              value={zone}
+              onChange={(e) => setZone(e.target.value)}
+              className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+            >
+              {zones.map((z) => (
+                <option key={z} value={z}>
+                  {z}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="t-cap" className="text-xs font-medium">Capacity</label>
+              <input id="t-cap" type="number" min={1} max={50} value={capacity} onChange={(e) => setCapacity(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="t-wc" className="text-xs font-medium">WC Slots</label>
+              <input id="t-wc" type="number" min={0} max={50} value={wcCapacity} onChange={(e) => setWcCapacity(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="t-warm" className="text-xs font-medium">Warmth (1–5)</label>
+              <input id="t-warm" type="number" min={1} max={5} value={warmth} onChange={(e) => setWarmth(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input type="checkbox" checked={isVipOnly} onChange={(e) => setIsVipOnly(e.target.checked)} />
+            VIP-Only Table
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={createTable.isPending}>
+              {createTable.isPending ? "Saving..." : "Save Table"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

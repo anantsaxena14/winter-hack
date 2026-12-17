@@ -1,0 +1,166 @@
+export type RsvpStatus = "CONFIRMED" | "PENDING" | "CANCELLED";
+export type AgeCategory = "ELDER" | "ADULT" | "CHILD";
+export type DraughtExposure = "LOW" | "MODERATE" | "HIGH";
+export type RelationType = "MUST_SIT_TOGETHER" | "MUST_SEPARATE" | "PREFER_TOGETHER";
+export type PlanMode = "INITIAL" | "INCREMENTAL" | "FULL" | "PARTIAL";
+export type SolverStatus = "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID";
+export type JobStatus =
+  | "QUEUED"
+  | "VALIDATING"
+  | "PRECHECK"
+  | "SOLVING"
+  | "VERIFYING"
+  | "SUCCEEDED"
+  | "INFEASIBLE"
+  | "STALE"
+  | "FAILED";
+
+export interface SolverWeightsDto {
+  family_cohesion: number;
+  friend_together: number;
+  elder_warmth: number;
+  vip_preference: number;
+  preferred_zone: number;
+  preferred_table: number;
+  balanced_occupancy: number;
+  disruption_minimization: number;
+}
+
+export interface EventDto {
+  event_id: string;
+  organizer_id: string;
+  name: string;
+  event_date: string;
+  venue: string;
+  target_capacity: number;
+  event_version: number;
+  accepted_plan_version: number | null;
+  zones: string[];
+  weights: SolverWeightsDto;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GuestDto {
+  guest_id: string;
+  name: string;
+  family_id: string | null;
+  rsvp_status: RsvpStatus;
+  age_category: AgeCategory;
+  is_elderly: boolean;
+  requires_wheelchair: boolean;
+  is_vip: boolean;
+  mandatory_warmth: boolean;
+  mandatory_group_id: string | null;
+  preferred_zone: string | null;
+  preferred_table_id: string | null;
+  prefer_with_guest_ids: string[];
+  avoid_guest_ids: string[];
+  dietary: string | null;
+  notes: string | null;
+  assigned_table_id: string | null;
+  is_locked: boolean;
+}
+
+export interface TableDto {
+  table_id: string;
+  name: string;
+  capacity: number;
+  wheelchair_capacity: number;
+  zone: string;
+  warmth_rating: number;
+  draught_exposure: DraughtExposure;
+  near_entrance: boolean;
+  near_stage: boolean;
+  is_accessible: boolean;
+  is_vip_only: boolean;
+  allowed_group_ids: string[];
+  x: number;
+  y: number;
+  is_available: boolean;
+}
+
+export interface RelationshipDto {
+  rel_id: string;
+  guest_a_id: string;
+  guest_b_id: string;
+  relation_type: RelationType;
+  is_mandatory: boolean;
+  weight: number;
+}
+
+export interface ConstraintDto {
+  constraint_id: string;
+  scope: string;
+  rule_type: string;
+  is_mandatory: boolean;
+  weight: number;
+  params: Record<string, unknown>;
+}
+
+export interface DisruptionMetricsDto {
+  newly_assigned: number;
+  removed_guests: number;
+  moved_guests: number;
+  preserved_guests: number;
+  preserved_pct: number;
+  affected_table_ids: string[];
+}
+
+export interface SeatingPlanDto {
+  plan_version: number;
+  base_event_version: number;
+  mode: PlanMode;
+  status: string;
+  solver_status: SolverStatus;
+  satisfaction_score: number;
+  mandatory_violations: number;
+  objective_value: number | null;
+  objective_bound: number | null;
+  execution_ms: number;
+  assignments: Record<string, string>;
+  unassigned_guests: Record<string, string>;
+  disruption_metrics: DisruptionMetricsDto;
+  diagnostics: string[];
+  suggested_resolutions: string[];
+  created_at: string;
+}
+
+export interface EventSummaryDto {
+  event: EventDto;
+  metrics: {
+    total_guests: number;
+    confirmed_guests: number;
+    pending_rsvps: number;
+    cancelled_guests: number;
+    total_tables: number;
+    available_seats: number;
+    assigned_guests: number;
+    unassigned_guests: number;
+    satisfaction_score: number;
+    mandatory_violations: number;
+    optimization_status: string;
+  };
+  active_plan: SeatingPlanDto | null;
+}
+
+export interface OptimizationJobDto {
+  job_id: string;
+  event_id: string;
+  organizer_id: string;
+  snapshot_event_version: number;
+  mode: PlanMode;
+  status: JobStatus;
+  stage_message: string;
+  resulting_plan_version: number | null;
+  error_message: string | null;
+  diagnostics: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ValidateMoveResponse {
+  valid: boolean;
+  violations: string[];
+  satisfaction_score?: number;
+}

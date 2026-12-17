@@ -167,7 +167,7 @@ def handle_api_request(
                     if method == "PATCH":
                         body = _parse_body(event)
                         body["guest_id"] = guest_id
-                        guest, ver = ev_svc.upsert_guest(event_id, organizer_id, body)
+                        guest, ver = ev_svc.upsert_guest(event_id, organizer_id, body, merge_existing=True)
                         return json_response(200, {"guest": guest.model_dump(mode="json"), "event_version": ver}, origin=origin)
                     if method == "DELETE":
                         ver = ev_svc.delete_guest(event_id, organizer_id, guest_id)
@@ -196,7 +196,7 @@ def handle_api_request(
                 if len(segments) == 4 and method == "PATCH":
                     body = _parse_body(event)
                     body["table_id"] = segments[3]
-                    table, ver = ev_svc.upsert_table(event_id, organizer_id, body)
+                    table, ver = ev_svc.upsert_table(event_id, organizer_id, body, merge_existing=True)
                     return json_response(200, {"table": table.model_dump(mode="json"), "event_version": ver}, origin=origin)
                 if len(segments) == 4 and method == "DELETE":
                     ver = ev_svc.delete_table(event_id, organizer_id, segments[3])

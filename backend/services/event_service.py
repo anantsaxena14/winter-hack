@@ -139,9 +139,17 @@ class EventService:
             "next_cursor": next_cursor,
         }
 
-    def upsert_guest(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[Guest, int]:
+    def upsert_guest(self, event_id: str, organizer_id: str, payload: dict[str, Any], merge_existing: bool = False) -> tuple[Guest, int]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        guest = Guest.model_validate(payload)
+        data = dict(payload)
+        if merge_existing and data.get("guest_id"):
+            existing = next((g for g in self.store.list_all_guests(event_id) if g.guest_id == data["guest_id"]), None)
+            if not existing:
+                raise NotFoundError(f"Guest '{data['guest_id']}' not found.")
+            merged = existing.model_dump()
+            merged.update(data)
+            data = merged
+        guest = Guest.model_validate(data)
         self.store.put_guest(event_id, guest)
         updated_ev = self.store.bump_event_version(event_id, ev.event_version)
         self._audit(event_id, organizer_id, "UPSERT_GUEST", f"Updated guest {guest.guest_id}", ev.event_version, updated_ev.event_version)
@@ -192,9 +200,17 @@ class EventService:
         updated_ev = self.store.bump_event_version(event_id, ev.event_version)
         return updated_ev.event_version
 
-    def upsert_table(self, event_id: str, organizer_id: str, payload: dict[str, Any]) -> tuple[Table, int]:
+    def upsert_table(self, event_id: str, organizer_id: str, payload: dict[str, Any], merge_existing: bool = False) -> tuple[Table, int]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        table = Table.model_validate(payload)
+        data = dict(payload)
+        if merge_existing and data.get("table_id"):
+            existing = next((t for t in self.store.list_tables(event_id) if t.table_id == data["table_id"]), None)
+            if not existing:
+                raise NotFoundError(f"Table '{data['table_id']}' not found.")
+            merged = existing.model_dump()
+            merged.update(data)
+            data = merged
+        table = Table.model_validate(data)
         self.store.put_table(event_id, table)
         updated_ev = self.store.bump_event_version(event_id, ev.event_version)
         self._audit(event_id, organizer_id, "UPSERT_TABLE", f"Updated table {table.table_id}", ev.event_version, updated_ev.event_version)

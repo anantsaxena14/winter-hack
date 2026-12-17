@@ -7,32 +7,106 @@ import {
   Lock,
   Plus,
   Search,
+  Trash2,
+  Unlock,
   Upload,
 } from "lucide-react";
-import { Badge, Button, Card, SectionHeader } from "@/components/Primitives";
+import { Badge, Button, Card, Modal, SectionHeader } from "@/components/Primitives";
 import { TableListSkeleton } from "@/components/Skeletons";
-import { PREVIEW_GUESTS } from "@/features/preview/samplePreviewData";
-import type { RsvpStatus } from "@/types/ui";
+import { useGuestMutations, useGuests } from "@/hooks/useSeatingApi";
+import { seatingApi } from "@/services/api";
+import type { GuestDto, RsvpStatus } from "@/types/api";
 
-export function GuestsPage({ showSkeletons }: { showSkeletons: boolean }) {
+export function GuestsPage({
+  eventId,
+  zones,
+  showSkeletons,
+}: {
+  eventId: string | null;
+  zones: string[];
+  showSkeletons: boolean;
+}) {
+  const { data: guests = [], isLoading } = useGuests(eventId);
+  const { createGuest, patchGuest, deleteGuest, importCsv } = useGuestMutations(eventId);
+
   const [search, setSearch] = useState("");
   const [rsvpFilter, setRsvpFilter] = useState<"ALL" | RsvpStatus>("ALL");
+  const [addOpen, setAddOpen] = useState(false);
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [pageLimit, setPageLimit] = useState(50);
+
+  // Add guest form state
+  const [name, setName] = useState("");
+  const [familyId, setFamilyId] = useState("");
+  const [isElderly, setIsElderly] = useState(false);
+  const [requiresWc, setRequiresWc] = useState(false);
+  const [isVip, setIsVip] = useState(false);
+  const [mandatoryWarmth, setMandatoryWarmth] = useState(false);
+  const [prefZone, setPrefZone] = useState("");
 
   const filtered = useMemo(() => {
-    return PREVIEW_GUESTS.filter((g) => {
+    const q = search.trim().toLowerCase();
+    return guests.filter((g) => {
       const matchesQuery =
-        g.name.toLowerCase().includes(search.toLowerCase()) ||
-        g.familyGroup.toLowerCase().includes(search.toLowerCase());
-      const matchesRsvp = rsvpFilter === "ALL" || g.rsvpStatus === rsvpFilter;
+        !q ||
+        g.name.toLowerCase().includes(q) ||
+        g.guest_id.toLowerCase().includes(q) ||
+        (g.family_id || "").toLowerCase().includes(q);
+      const matchesRsvp = rsvpFilter === "ALL" || g.rsvp_status === rsvpFilter;
       return matchesQuery && matchesRsvp;
     });
-  }, [search, rsvpFilter]);
+  }, [guests, search, rsvpFilter]);
 
-  if (showSkeletons) {
+  const handleExportCsv = async () => {
+    if (!eventId) return;
+    const csv = await seatingApi.exportGuestsCsv(eventId);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${eventId}-guests.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleAddGuest = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    const guestId = `G-${Date.now().toString(36).toUpperCase()}`;
+    createGuest.mutate(
+      {
+        guest_id: guestId,
+        name: name.trim(),
+        family_id: familyId.trim() || null,
+        rsvp_status: "CONFIRMED",
+        age_category: isElderly ? "ELDER" : "ADULT",
+        is_elderly: isElderly,
+        requires_wheelchair: requiresWc,
+        is_vip: isVip,
+        mandatory_warmth: mandatoryWarmth,
+        preferred_zone: prefZone || null,
+      },
+      {
+        onSuccess: () => {
+          setAddOpen(false);
+          setName("");
+          setFamilyId("");
+          setIsElderly(false);
+          setRequiresWc(false);
+          setIsVip(false);
+          setMandatoryWarmth(false);
+          setPrefZone("");
+        },
+      }
+    );
+  };
+
+  if (showSkeletons || isLoading) {
     return (
       <div className="space-y-6">
         <SectionHeader title="Guest List" subtitle="Manage RSVPs, accessibility needs, and seat locks." />
-        <TableListSkeleton rows={6} />
+        <TableListSkeleton rows={8} />
       </div>
     );
   }
@@ -40,17 +114,19 @@ export function GuestsPage({ showSkeletons }: { showSkeletons: boolean }) {
   return (
     <div className="space-y-6">
       <SectionHeader
-        title="Guest List"
-        subtitle="Manage RSVPs, elderly warmth preferences, wheelchair clearance, and locked seats."
+        title={`Guest List (${guests.length})`}
+        subtitle="Manage RSVPs, elderly warmth preferences, wheelchair clearance, CSV import/export, and seat locks."
         actions={
           <>
-            <Button variant="secondary" icon={<Upload className="w-4 h-4" />}>
+            <Button variant="secondary" icon={<Upload className="w-4 h-4" />} onClick={() => setCsvOpen(true)}>
               Import CSV
             </Button>
-            <Button variant="secondary" icon={<Download className="w-4 h-4" />}>
+            <Button variant="secondary" icon={<Download className="w-4 h-4" />} onClick={handleExportCsv}>
               Export Safe CSV
             </Button>
-            <Button icon={<Plus className="w-4 h-4" />}>Add Guest</Button>
+            <Button icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
+              Add Guest
+            </Button>
           </>
         }
       />
@@ -63,8 +139,8 @@ export function GuestsPage({ showSkeletons }: { showSkeletons: boolean }) {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search guest or family group..."
-              aria-label="Search guest or family group"
+              placeholder="Search guest, ID, or family group..."
+              aria-label="Search guest, ID, or family group"
               className="w-full h-9 pl-9 pr-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-sm"
             />
           </div>
@@ -81,7 +157,7 @@ export function GuestsPage({ showSkeletons }: { showSkeletons: boolean }) {
                     : "bg-[var(--color-surface)] text-[var(--color-text-secondary)] border-[var(--color-border)] hover:bg-[var(--color-surface-muted)]"
                 }`}
               >
-                {status === "ALL" ? "All RSVPs" : status}
+                {status === "ALL" ? `All (${guests.length})` : status}
               </button>
             ))}
           </div>
@@ -92,81 +168,227 @@ export function GuestsPage({ showSkeletons }: { showSkeletons: boolean }) {
             <thead>
               <tr className="border-b border-[var(--color-border)] text-xs uppercase tracking-wider text-[var(--color-text-muted)]">
                 <th className="py-2.5 pr-4 font-semibold">Guest</th>
-                <th className="py-2.5 px-3 font-semibold">Family / Group</th>
+                <th className="py-2.5 px-3 font-semibold">Family</th>
                 <th className="py-2.5 px-3 font-semibold">RSVP</th>
                 <th className="py-2.5 px-3 font-semibold">Requirements</th>
-                <th className="py-2.5 px-3 font-semibold">Preferred Zone</th>
-                <th className="py-2.5 pl-3 font-semibold">Table</th>
+                <th className="py-2.5 px-3 font-semibold">Table</th>
+                <th className="py-2.5 pl-3 font-semibold text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-border)]">
-              {filtered.map((g) => (
-                <tr key={g.id} className="hover:bg-[var(--color-surface-muted)]/45 transition-colors">
-                  <td className="py-3 pr-4">
+              {filtered.slice(0, pageLimit).map((g: GuestDto) => (
+                <tr key={g.guest_id} className="hover:bg-[var(--color-surface-muted)]/45 transition-colors">
+                  <td className="py-2.5 pr-4">
                     <p className="font-medium text-[var(--color-text-primary)]">{g.name}</p>
                     <p className="text-xs text-[var(--color-text-muted)]">
-                      {g.id}
-                      {g.dietary ? ` · ${g.dietary}` : ""}
+                      {g.guest_id}
+                      {g.preferred_zone ? ` · Pref: ${g.preferred_zone}` : ""}
                     </p>
                   </td>
-                  <td className="py-3 px-3 text-[var(--color-text-secondary)]">{g.familyGroup}</td>
-                  <td className="py-3 px-3">
-                    <Badge
-                      tone={
-                        g.rsvpStatus === "CONFIRMED"
-                          ? "success"
-                          : g.rsvpStatus === "PENDING"
-                            ? "warning"
-                            : "danger"
-                      }
-                    >
-                      {g.rsvpStatus}
-                    </Badge>
+                  <td className="py-2.5 px-3 text-xs text-[var(--color-text-secondary)]">
+                    {g.family_id || "—"}
                   </td>
-                  <td className="py-3 px-3">
+                  <td className="py-2.5 px-3">
+                    <select
+                      aria-label={`RSVP for ${g.name}`}
+                      value={g.rsvp_status}
+                      onChange={(e) =>
+                        patchGuest.mutate({
+                          guestId: g.guest_id,
+                          patch: { rsvp_status: e.target.value as RsvpStatus },
+                        })
+                      }
+                      className="h-7 px-2 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium"
+                    >
+                      <option value="CONFIRMED">CONFIRMED</option>
+                      <option value="PENDING">PENDING</option>
+                      <option value="CANCELLED">CANCELLED</option>
+                    </select>
+                  </td>
+                  <td className="py-2.5 px-3">
                     <div className="flex flex-wrap gap-1">
-                      {g.requiresWheelchair ? (
+                      {g.requires_wheelchair ? (
                         <Badge tone="info" icon={<Accessibility className="w-3 h-3" />}>
                           Wheelchair
                         </Badge>
                       ) : null}
-                      {g.isElderly ? (
-                        <Badge tone="warning" icon={<HeartHandshake className="w-3 h-3" />}>
-                          Elderly
+                      {g.is_elderly ? (
+                        <Badge tone={g.mandatory_warmth ? "danger" : "warning"} icon={<HeartHandshake className="w-3 h-3" />}>
+                          {g.mandatory_warmth ? "Elder (Warm Req)" : "Elderly"}
                         </Badge>
                       ) : null}
-                      {g.isVip ? (
+                      {g.is_vip ? (
                         <Badge tone="sage" icon={<Crown className="w-3 h-3" />}>
                           VIP
                         </Badge>
                       ) : null}
-                      {!g.requiresWheelchair && !g.isElderly && !g.isVip ? (
+                      {!g.requires_wheelchair && !g.is_elderly && !g.is_vip ? (
                         <span className="text-xs text-[var(--color-text-muted)]">Standard</span>
                       ) : null}
                     </div>
                   </td>
-                  <td className="py-3 px-3 text-xs text-[var(--color-text-secondary)]">
-                    {g.preferredZone}
-                  </td>
-                  <td className="py-3 pl-3">
-                    {g.assignedTableId ? (
-                      <Badge
-                        tone={g.isLocked ? "sage" : "neutral"}
-                        icon={g.isLocked ? <Lock className="w-3 h-3" /> : undefined}
-                      >
-                        {g.assignedTableId}
-                        {g.isLocked ? " Locked" : ""}
+                  <td className="py-2.5 px-3">
+                    {g.assigned_table_id ? (
+                      <Badge tone={g.is_locked ? "sage" : "neutral"} icon={g.is_locked ? <Lock className="w-3 h-3" /> : undefined}>
+                        {g.assigned_table_id}
                       </Badge>
                     ) : (
                       <span className="text-xs text-[var(--color-text-muted)]">Unassigned</span>
                     )}
+                  </td>
+                  <td className="py-2.5 pl-3 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      {g.assigned_table_id ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={g.is_locked ? `Unlock ${g.name}` : `Lock ${g.name}`}
+                          icon={g.is_locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                          onClick={() =>
+                            patchGuest.mutate({
+                              guestId: g.guest_id,
+                              patch: { is_locked: !g.is_locked },
+                            })
+                          }
+                        />
+                      ) : null}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Delete ${g.name}`}
+                        icon={<Trash2 className="w-3.5 h-3.5" />}
+                        onClick={() => deleteGuest.mutate(g.guest_id)}
+                      />
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+
+        {filtered.length > pageLimit ? (
+          <div className="flex justify-center pt-2">
+            <Button variant="secondary" size="sm" onClick={() => setPageLimit((n) => n + 100)}>
+              Show More ({filtered.length - pageLimit} remaining)
+            </Button>
+          </div>
+        ) : null}
       </Card>
+
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Add Wedding Guest">
+        <form className="space-y-4" onSubmit={handleAddGuest}>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="g-name" className="text-xs font-medium text-[var(--color-text-secondary)]">
+                Guest Name
+              </label>
+              <input
+                id="g-name"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="g-fam" className="text-xs font-medium text-[var(--color-text-secondary)]">
+                Family / Group ID
+              </label>
+              <input
+                id="g-fam"
+                value={familyId}
+                onChange={(e) => setFamilyId(e.target.value)}
+                placeholder="e.g. FAM-001"
+                className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="g-zone" className="text-xs font-medium text-[var(--color-text-secondary)]">
+              Preferred Zone
+            </label>
+            <select
+              id="g-zone"
+              value={prefZone}
+              onChange={(e) => setPrefZone(e.target.value)}
+              className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+            >
+              <option value="">No preference</option>
+              {zones.map((z) => (
+                <option key={z} value={z}>
+                  {z}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={isElderly} onChange={(e) => setIsElderly(e.target.checked)} />
+              Elderly Guest
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={requiresWc} onChange={(e) => setRequiresWc(e.target.checked)} />
+              Requires Wheelchair
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={isVip} onChange={(e) => setIsVip(e.target.checked)} />
+              VIP Guest
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={mandatoryWarmth} onChange={(e) => setMandatoryWarmth(e.target.checked)} />
+              Mandatory Warmth
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={createGuest.isPending}>
+              {createGuest.isPending ? "Saving..." : "Save Guest"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={csvOpen} onClose={() => setCsvOpen(false)} title="Import Guests from CSV">
+        <div className="space-y-3">
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            Paste CSV with headers <code>guest_id,name,family_id,rsvp_status,is_elderly,requires_wheelchair,is_vip</code>.
+          </p>
+          <textarea
+            rows={7}
+            value={csvText}
+            onChange={(e) => setCsvText(e.target.value)}
+            placeholder={"guest_id,name,family_id,rsvp_status,is_elderly,requires_wheelchair,is_vip\nG-9001,Kiran Joshi,FAM-NEW,CONFIRMED,true,false,false"}
+            className="w-full p-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] font-mono text-xs"
+          />
+          {importCsv.error ? (
+            <p className="text-xs text-[var(--color-danger-text)]">{importCsv.error.message}</p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setCsvOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={!csvText.trim() || importCsv.isPending}
+              onClick={() =>
+                importCsv.mutate(csvText, {
+                  onSuccess: () => {
+                    setCsvOpen(false);
+                    setCsvText("");
+                  },
+                })
+              }
+            >
+              {importCsv.isPending ? "Importing..." : "Import CSV"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

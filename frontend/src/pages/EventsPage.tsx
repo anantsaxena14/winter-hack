@@ -1,16 +1,39 @@
 import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Calendar, CheckCircle2, MapPin, Plus, Users } from "lucide-react";
 import { Badge, Button, Card, Modal, SectionHeader } from "@/components/Primitives";
-import type { PreviewEvent } from "@/types/ui";
+import { seatingApi } from "@/services/api";
+import type { EventDto } from "@/types/api";
 
 interface EventsPageProps {
-  events: PreviewEvent[];
-  activeEventId: string;
+  events: EventDto[];
+  activeEventId: string | null;
   onSelectEvent: (id: string) => void;
 }
 
 export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageProps) {
+  const qc = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [eventDate, setEventDate] = useState("2026-12-22");
+  const [venue, setVenue] = useState("Heritage Ballroom & Heated Courtyard");
+  const [capacity, setCapacity] = useState(420);
+
+  const createMut = useMutation({
+    mutationFn: () =>
+      seatingApi.createEvent({
+        name: name.trim(),
+        event_date: eventDate,
+        venue: venue.trim(),
+        target_capacity: Number(capacity),
+      }),
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ["events"] });
+      setModalOpen(false);
+      setName("");
+      onSelectEvent(created.event_id);
+    },
+  });
 
   return (
     <div className="space-y-6">
@@ -26,10 +49,10 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {events.map((ev) => {
-          const isCurrent = ev.id === activeEventId;
+          const isCurrent = ev.event_id === activeEventId;
           return (
             <Card
-              key={ev.id}
+              key={ev.event_id}
               className={`space-y-4 transition-colors ${
                 isCurrent ? "border-[var(--color-sage)] bg-[var(--color-surface)]" : ""
               }`}
@@ -47,7 +70,7 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
                     Active
                   </Badge>
                 ) : (
-                  <Badge tone="neutral">Saved</Badge>
+                  <Badge tone="neutral">v{ev.event_version}</Badge>
                 )}
               </div>
 
@@ -56,19 +79,21 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
                   <p className="text-[var(--color-text-muted)]">Date</p>
                   <p className="mt-0.5 font-medium flex items-center gap-1">
                     <Calendar className="w-3.5 h-3.5 text-[var(--color-sage)]" />
-                    {ev.date}
+                    {ev.event_date}
                   </p>
                 </div>
                 <div>
-                  <p className="text-[var(--color-text-muted)]">Confirmed</p>
+                  <p className="text-[var(--color-text-muted)]">Capacity</p>
                   <p className="mt-0.5 font-medium flex items-center gap-1">
                     <Users className="w-3.5 h-3.5 text-[var(--color-sage)]" />
-                    {ev.confirmedGuests} / {ev.availableSeats} seats
+                    {ev.target_capacity} seats
                   </p>
                 </div>
                 <div>
-                  <p className="text-[var(--color-text-muted)]">Plan Version</p>
-                  <p className="mt-0.5 font-medium">v{ev.activePlanVersion} · {ev.satisfactionScore}%</p>
+                  <p className="text-[var(--color-text-muted)]">Active Plan</p>
+                  <p className="mt-0.5 font-medium">
+                    {ev.accepted_plan_version ? `Plan v${ev.accepted_plan_version}` : "None accepted"}
+                  </p>
                 </div>
               </div>
 
@@ -76,7 +101,7 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
                 <Button
                   variant={isCurrent ? "secondary" : "primary"}
                   size="sm"
-                  onClick={() => onSelectEvent(ev.id)}
+                  onClick={() => onSelectEvent(ev.event_id)}
                 >
                   {isCurrent ? "Selected" : "Open Event"}
                 </Button>
@@ -91,7 +116,7 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            setModalOpen(false);
+            if (name.trim()) createMut.mutate();
           }}
         >
           <div className="space-y-1">
@@ -101,7 +126,22 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
             <input
               id="ev-name"
               type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Kapoor Winter Sangeet"
+              className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
+            />
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="ev-venue" className="text-xs font-medium text-[var(--color-text-secondary)]">
+              Venue
+            </label>
+            <input
+              id="ev-venue"
+              type="text"
+              value={venue}
+              onChange={(e) => setVenue(e.target.value)}
               className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
             />
           </div>
@@ -113,7 +153,8 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
               <input
                 id="ev-date"
                 type="date"
-                defaultValue="2026-12-22"
+                value={eventDate}
+                onChange={(e) => setEventDate(e.target.value)}
                 className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
               />
             </div>
@@ -124,16 +165,23 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
               <input
                 id="ev-cap"
                 type="number"
-                defaultValue={420}
+                min={1}
+                value={capacity}
+                onChange={(e) => setCapacity(Number(e.target.value))}
                 className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
               />
             </div>
           </div>
+          {createMut.error ? (
+            <p className="text-xs text-[var(--color-danger-text)]">{createMut.error.message}</p>
+          ) : null}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit">Save Event Layout</Button>
+            <Button type="submit" disabled={createMut.isPending}>
+              {createMut.isPending ? "Creating..." : "Create Event"}
+            </Button>
           </div>
         </form>
       </Modal>
