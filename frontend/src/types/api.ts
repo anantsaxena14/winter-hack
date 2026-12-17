@@ -114,6 +114,9 @@ export interface SeatingPlanDto {
   status: string;
   solver_status: SolverStatus;
   satisfaction_score: number;
+  satisfaction_before?: number | null;
+  reoptimization_tier?: string | null;
+  change_summary?: string | null;
   mandatory_violations: number;
   objective_value: number | null;
   objective_bound: number | null;

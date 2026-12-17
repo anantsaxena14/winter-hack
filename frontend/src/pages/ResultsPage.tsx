@@ -103,9 +103,11 @@ export function ResultsPage({
               label="Satisfaction Score"
               value={`${candidatePlan.satisfaction_score}%`}
               detail={
-                candidatePlan.objective_value !== null
-                  ? `Obj ${candidatePlan.objective_value} / Bound ${candidatePlan.objective_bound}`
-                  : "Weighted preference score"
+                candidatePlan.satisfaction_before !== undefined && candidatePlan.satisfaction_before !== null
+                  ? `Before: ${candidatePlan.satisfaction_before}% → After: ${candidatePlan.satisfaction_score}%`
+                  : candidatePlan.objective_value !== null
+                    ? `Obj ${candidatePlan.objective_value} / Bound ${candidatePlan.objective_bound}`
+                    : "Weighted preference score"
               }
               tone="sage"
               icon={<Sparkles className="w-4 h-4" />}
@@ -120,10 +122,24 @@ export function ResultsPage({
             <StatCard
               label="Seats Preserved"
               value={`${candidatePlan.disruption_metrics.preserved_pct}%`}
-              detail={`${(candidatePlan.execution_ms / 1000).toFixed(2)}s · ${candidatePlan.disruption_metrics.moved_guests} moved`}
+              detail={`${(candidatePlan.execution_ms / 1000).toFixed(2)}s · ${candidatePlan.disruption_metrics.moved_guests} moved · +${candidatePlan.disruption_metrics.newly_assigned} / -${candidatePlan.disruption_metrics.removed_guests}`}
               icon={<Clock className="w-4 h-4" />}
             />
           </div>
+
+          {candidatePlan.change_summary ? (
+            <Card className="bg-[var(--color-surface-sage)] border-[var(--color-sage-soft)] space-y-1">
+              <p className="text-xs font-semibold text-[var(--color-sage-strong)]">
+                Incremental Change Summary ({candidatePlan.reoptimization_tier || candidatePlan.mode})
+              </p>
+              <p className="text-sm text-[var(--color-text-primary)]">{candidatePlan.change_summary}</p>
+              {candidatePlan.disruption_metrics.affected_table_ids.length > 0 ? (
+                <p className="text-xs text-[var(--color-text-secondary)]">
+                  Affected tables: {candidatePlan.disruption_metrics.affected_table_ids.join(", ")}
+                </p>
+              ) : null}
+            </Card>
+          ) : null}
 
           {candidatePlan.diagnostics.length > 0 || candidatePlan.suggested_resolutions.length > 0 ? (
             <Card className="bg-[var(--color-danger-bg)] border-[var(--color-danger-border)] space-y-3">

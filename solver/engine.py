@@ -39,6 +39,7 @@ class SolveOptions:
     use_greedy_hint: bool = True
     use_symmetry_breaking: bool = False
     num_workers: int = 4
+    stability_multiplier: int = 4
 
 
 def _map_ortools_status(status: int) -> SolverStatus:
@@ -211,6 +212,7 @@ def solve_seating(
     objective_terms: list[cp_model.LinearExpr] = []
 
     # 1. Partial-plan assignment reward + guest-table affinity + disruption minimization
+    keep_mult = opts.stability_multiplier if opts.mode == PlanMode.INCREMENTAL else 1
     for (uid, tid), var in x.items():
         table = index.table_map[tid]
         members = units[uid]
@@ -221,7 +223,7 @@ def solve_seating(
             guest = index.guest_map[gid]
             coeff += guest_table_affinity_score(guest, table, problem.weights)
             if problem.previous_assignments.get(gid) == tid:
-                coeff += problem.weights.disruption_minimization
+                coeff += problem.weights.disruption_minimization * keep_mult
         if coeff != 0:
             objective_terms.append(coeff * var)
 
@@ -287,12 +289,8 @@ def solve_seating(
 
     # --- Warm-Start Hints ---
     if opts.use_greedy_hint:
-        hint_source: dict[str, str] = {}
-        if problem.previous_assignments:
-            hint_source = dict(problem.previous_assignments)
-        else:
-            greedy_assign, _ = solve_greedy_baseline(problem, index=index)
-            hint_source = greedy_assign
+        greedy_assign, _ = solve_greedy_baseline(problem, index=index)
+        hint_source = {**greedy_assign, **problem.previous_assignments}
 
         for uid, members in enumerate(units):
             rep_tid = hint_source.get(members[0])

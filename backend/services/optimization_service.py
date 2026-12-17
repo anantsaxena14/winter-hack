@@ -29,6 +29,7 @@ from backend.validators.input_validator import validate_problem_input
 from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
 from solver.diagnostics.verifier import compute_disruption_metrics, verify_solution
 from solver.engine import SolveOptions, solve_seating
+from solver.incremental.reoptimizer import solve_incremental
 from solver.models import SolverProblem
 
 StoreType = DynamoEventStore | InMemoryEventStore
@@ -205,7 +206,10 @@ class OptimizationService:
         raw_prob = self.store.load_snapshot(snapshot_ref)
         problem = SolverProblem.model_validate(raw_prob)
 
-        plan = solve_seating(problem, SolveOptions(plan_version=1, mode=mode))
+        if mode == PlanMode.INCREMENTAL and problem.previous_assignments:
+            plan = solve_incremental(problem, SolveOptions(plan_version=1, mode=mode))
+        else:
+            plan = solve_seating(problem, SolveOptions(plan_version=1, mode=mode))
         result_ref = self.store.save_snapshot(
             event_id,
             job_id,

@@ -188,6 +188,9 @@ class SeatingPlan(BaseModel):
     status: str = "CANDIDATE"
     solver_status: SolverStatus
     satisfaction_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    satisfaction_before: float | None = Field(default=None, ge=0.0, le=100.0)
+    reoptimization_tier: str | None = None
+    change_summary: str | None = None
     mandatory_violations: int = Field(default=0, ge=0)
     objective_value: float | None = None
     objective_bound: float | None = None

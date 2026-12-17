@@ -52,7 +52,7 @@ def build_tables(table_count: int, seats_per_table: int = 10) -> list[Table]:
             warmth, draught, wc, near_stage, near_ent, vip_only = 5, DraughtExposure.LOW, 2, False, False, False
         elif ratio <= 0.33:
             zone = "Stage / VIP Front"
-            warmth, draught, wc, near_stage, near_ent, vip_only = 5, DraughtExposure.LOW, 1 if i % 2 == 0 else 0, True, False, (i <= int(table_count * 0.28) and table_count >= 6)
+            warmth, draught, wc, near_stage, near_ent, vip_only = 5, DraughtExposure.LOW, 1 if i % 2 == 0 else 0, True, False, (i <= int(table_count * 0.23) and table_count >= 10)
         elif ratio <= 0.62:
             zone = "Warm Indoor Pavilion"
             warmth, draught, wc, near_stage, near_ent, vip_only = 4, DraughtExposure.LOW, 1 if i % 3 == 0 else 0, False, False, False

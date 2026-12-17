@@ -60,13 +60,17 @@ export function HistoryPage({
                     >
                       {isAccepted ? "Accepted Plan" : plan.status}
                     </Badge>
-                    <Badge tone="sage">{plan.mode}</Badge>
+                    <Badge tone="sage">{plan.reoptimization_tier || plan.mode}</Badge>
                     <Badge tone="info">{plan.solver_status}</Badge>
                   </div>
                   <span className="text-xs text-[var(--color-text-muted)] flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" /> Base Event v{plan.base_event_version} · {(plan.execution_ms / 1000).toFixed(2)}s
                   </span>
                 </div>
+
+                {plan.change_summary ? (
+                  <p className="text-xs text-[var(--color-text-secondary)]">{plan.change_summary}</p>
+                ) : null}
 
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                   <div className="p-2.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)]">
