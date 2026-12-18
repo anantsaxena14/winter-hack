@@ -13,11 +13,11 @@
 
 `[███████████████████░] 94%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phases A–F [19%] complete · Phase G Integration/Deploy Pending [3%] · Phase 11 Submission Pending [3%])*
 
-- **Current Phase:** Phase F — Demo Account and Sample Event Seeding *(Complete; live AWS seed requires `aws login --profile komal` refresh)*
+- **Current Phase:** Phase G — Integration Testing, Security Checks and Deployment *(Code, Security & 25-Scenario Matrix Verified; Awaiting `aws login --profile komal` for Live AWS Deploy + Seed)*
 - **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%) — **Total Completed: 94%**
 - **Pending Phases:** Phase G (3%), Phase 11 (3%)
-- **Blocked Tasks:** AWS CLI profile `komal` browser session expired (`LoginRefreshRequired`) — run `aws login --profile komal --region ap-southeast-2` before live demo seeding (`seed_demo.py --mode aws`) and Phase G AWS deployment
-- **Next Action:** Re-authenticate `komal` profile if deploying live now, and obtain approval to start **Phase G — Integration Testing, Security Checks and Deployment (3%)**
+- **Blocked Tasks:** Live AWS deployment (`sam deploy`, Amplify upload, `scripts/seed_demo.py --mode aws`) blocked until user runs `aws login --profile komal --region ap-southeast-2`
+- **Next Action:** Re-authenticate `komal` via `aws login --profile komal --region ap-southeast-2` so Phase G live deployment, demo credential generation, and live E2E verification can complete
 
 ---
 
@@ -153,10 +153,10 @@
 - [x] Enforce strict tenant isolation (`ForbiddenError`), `is_demo` live SES dispatch block, zero hardcoded credentials in repo/frontend, and full unit tests (`test_phase_f_demo_seed.py`: `74 passed in 10.94s`)
 - [ ] Run `scripts/seed_demo.py --mode aws --profile komal` against live AWS once `aws login --profile komal --region ap-southeast-2` session is refreshed
 
-### [ ] Phase G — Integration Testing, Security Checks and Deployment (3%)
-- [ ] Execute all 25 required enhancement test scenarios across frontend, backend, solver, and AWS/SES
-- [ ] Run `pytest`, `tsc --noEmit`, `vite build`, `npm audit`, `pip check`, and `sam validate --lint`
-- [ ] Deploy updated SAM stack (`shaadi-seating-dev`) and Amplify frontend (`d1qb2aqi9nou91`), run live AWS E2E checks, and push to GitHub `origin/main`
+### [ ] Phase G — Integration Testing, Security Checks and Deployment (3%) *(Blocked on `aws login --profile komal` for live AWS deploy)*
+- [x] Execute all 25 required Section 11 enhancement test scenarios across frontend, backend, solver, and SES stubs (`tests/integration/test_phase_g_verification_matrix.py` + `tests/unit/test_phase_[a-f]*.py`)
+- [x] Run `pytest` (`76 passed in 12.76s`), `npm run typecheck && npm run build` (`0` errors, `2070` modules), `npm audit` (`0` vulnerabilities), `pip check` (`0` broken reqs), and `sam validate --lint` (Valid)
+- [ ] Run `scripts/seed_demo.py --mode aws --profile komal`, rebuild & deploy updated SAM stack (`shaadi-seating-dev`) + Amplify frontend (`d1qb2aqi9nou91`), run live AWS E2E checks, and verify demo credentials after `aws login` refresh
 
 ### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
 
@@ -196,6 +196,7 @@
 | Phase D | Frontend `typecheck` + `build`, `sam validate --lint` & full `pytest` suite (incl. privacy filter, magic-byte S3 template & MIME test-send) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.23s`); 71 passed in 8.60s** |
 | Phase E | Frontend `typecheck` + `build` & full `pytest` suite (incl. batch dispatch, dedup, SES failure retry & delta update tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.13s`); 72 passed in 8.24s** |
 | Phase F | Full `pytest` suite (incl. demo seed idempotency, isolation & credential hygiene) + `seed_demo.py --mode local` | `.\.venv\Scripts\pytest.exe -v` & `python scripts/seed_demo.py --mode local --reset` | **74 passed in 10.94s; `A Winter Wedding` (`420` guests, `42` tables, `400` seated draft v1)** |
+| Phase G (Local Verification Gate) | Full 76-test `pytest` suite + frontend build + `pip check` + `npm audit` + `sam validate --lint` | `.\.venv\Scripts\pytest.exe -v`, `npm run build`, `npm audit`, `pip check`, `sam validate --lint` | **76 passed in 12.76s; `2070` modules (`3.21s`); `0` npm/pip issues; Valid SAM template; Live AWS deploy pending `aws login --profile komal`** |
 
 ---
 
