@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   Armchair,
@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  TriangleAlert,
   UserCheck,
   UserMinus,
   Users,
@@ -76,6 +77,15 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const [mode, setMode] = useState<PlanMode>("INITIAL");
   const [allowPartial, setAllowPartial] = useState(false);
+
+  const lifecycleState = summary?.seating_lifecycle?.state;
+  useEffect(() => {
+    if (lifecycleState === "FINALIZED_CHANGES_PENDING") {
+      setMode("INCREMENTAL");
+    } else if (lifecycleState === "NO_PLAN" || lifecycleState === "DRAFT") {
+      setMode("INITIAL");
+    }
+  }, [lifecycleState, summary?.event?.event_id]);
 
   if (isLoading) {
     return <DashboardSkeleton />;
@@ -172,53 +182,105 @@ export function DashboardPage({
     );
   }
 
-  const { event, metrics, active_plan } = summary;
+  const { event, metrics, active_plan, seating_lifecycle } = summary;
   const stage = activeJob?.status ?? (active_plan ? "SUCCEEDED" : "QUEUED");
+  const isFinalizedLocked = seating_lifecycle?.state === "FINALIZED_LOCKED";
+  const hasPendingSeatingChanges = seating_lifecycle?.state === "FINALIZED_CHANGES_PENDING";
 
   return (
     <div className="space-y-6">
       <SectionHeader
         title={event.name}
         subtitle={`${event.venue} · ${event.event_date} · Event v${event.event_version} · ${
-          event.accepted_plan_version ? `Active Plan v${event.accepted_plan_version}` : "No accepted plan yet"
+          event.accepted_plan_version ? `Finalized Plan v${event.accepted_plan_version}` : "No finalized plan yet"
         }`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Optimization mode"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as PlanMode)}
-              className="h-9 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 text-xs font-medium"
-            >
-              <option value="INITIAL">Initial Optimize</option>
-              <option value="INCREMENTAL">Incremental Reoptimize</option>
-              <option value="FULL">Full Reoptimize</option>
-            </select>
+            {isFinalizedLocked ? (
+              <>
+                <Badge tone="success" icon={<CheckCircle2 className="w-3.5 h-3.5" />}>
+                  Finalized · Plan v{event.accepted_plan_version}
+                </Badge>
+                <Button variant="secondary" onClick={() => onNavigate("planner")}>
+                  Open Planner
+                </Button>
+                <Button variant="secondary" onClick={() => onNavigate("results")}>
+                  View Plan Details
+                </Button>
+              </>
+            ) : (
+              <>
+                <select
+                  aria-label="Optimization mode"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value as PlanMode)}
+                  className="h-9 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 text-xs font-medium"
+                >
+                  <option value="INITIAL">Initial Optimize</option>
+                  <option value="INCREMENTAL">Incremental Reoptimize</option>
+                  <option value="FULL">Full Reoptimize</option>
+                </select>
 
-            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] px-2">
-              <input
-                type="checkbox"
-                checked={allowPartial}
-                onChange={(e) => setAllowPartial(e.target.checked)}
-                className="accent-[var(--color-sage-strong)]"
-              />
-              Partial-plan mode
-            </label>
+                <label className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] px-2">
+                  <input
+                    type="checkbox"
+                    checked={allowPartial}
+                    onChange={(e) => setAllowPartial(e.target.checked)}
+                    className="accent-[var(--color-sage-strong)]"
+                  />
+                  Partial-plan mode
+                </label>
 
-            <Button variant="secondary" onClick={() => onNavigate("planner")}>
-              Open Planner
-            </Button>
-            <Button
-              icon={<Play className="w-4 h-4" />}
-              loading={isLaunching}
-              loadingText="Generating plan..."
-              onClick={() => onGeneratePlan(mode, allowPartial)}
-            >
-              Generate / Update Seating Plan
-            </Button>
+                <Button variant="secondary" onClick={() => onNavigate("planner")}>
+                  Open Planner
+                </Button>
+                <Button
+                  icon={<Play className="w-4 h-4" />}
+                  loading={isLaunching}
+                  loadingText="Generating plan..."
+                  onClick={() => onGeneratePlan(mode, allowPartial)}
+                >
+                  {hasPendingSeatingChanges ? "Reoptimize Seating" : "Generate Seating Plan"}
+                </Button>
+              </>
+            )}
           </div>
         }
       />
+
+      {isFinalizedLocked ? (
+        <Card className="bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-xs text-[var(--color-success-text)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <p>
+            <strong>Plan v{event.accepted_plan_version} is finalized.</strong> Reoptimization is paused until you edit
+            guests, RSVPs, families, tables, locks, or constraints (email updates do not unlock or invalidate seating).
+          </p>
+          <Button variant="secondary" size="sm" onClick={() => onNavigate("events")}>
+            Manage Plans on Events
+          </Button>
+        </Card>
+      ) : null}
+
+      {hasPendingSeatingChanges ? (
+        <Card className="bg-[var(--color-warning-bg)] border-[var(--color-warning-border)] text-xs text-[var(--color-warning-text)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <TriangleAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Seating configuration changed since Plan v{event.accepted_plan_version}</p>
+              <p className="mt-0.5">
+                {seating_lifecycle?.message} Your previously finalized plan remains active until you accept a replacement.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            loading={isLaunching}
+            loadingText="Generating plan..."
+            onClick={() => onGeneratePlan("INCREMENTAL", allowPartial)}
+          >
+            Update Seating Plan
+          </Button>
+        </Card>
+      ) : null}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Total Guests" value={metrics.total_guests} detail="All guest records in event" icon={<Users className="w-4 h-4" />} />

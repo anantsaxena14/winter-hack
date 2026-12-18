@@ -116,6 +116,14 @@ export function useAcceptPlan(eventId: string | null) {
   });
 }
 
+export function useDeleteLatestPlan(eventId: string | null) {
+  const invalidate = useInvalidateEvent(eventId, "plans", "guests");
+  return useMutation({
+    mutationFn: () => seatingApi.deleteLatestPlan(eventId!),
+    onSuccess: invalidate,
+  });
+}
+
 export function useGuestMutations(eventId: string | null) {
   const qc = useQueryClient();
   const key = ["guests", eventId];

@@ -29,7 +29,10 @@ from backend.repositories.dynamodb_repo import (
 )
 from backend.services.email_service import EmailService
 from backend.services.observability import log_event
-from backend.validators.input_validator import validate_problem_input
+from backend.validators.input_validator import (
+    compute_seating_input_fingerprint,
+    validate_problem_input,
+)
 from solver.diagnostics.feasibility import run_preliminary_feasibility_checks
 from solver.diagnostics.verifier import compute_disruption_metrics, verify_solution
 from solver.models import SolverProblem
@@ -80,6 +83,23 @@ class OptimizationService:
             raise ValidationError("Idempotency-Key header is required.")
 
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        if ev.accepted_plan_version is not None:
+            guests_now = self.store.list_all_guests(event_id)
+            tables_now = self.store.list_tables(event_id)
+            rels_now = self.store.list_relationships(event_id)
+            cons_now = self.store.list_constraints(event_id)
+            current_fp = compute_seating_input_fingerprint(
+                guests_now, tables_now, rels_now, cons_now, ev.weights
+            )
+            seating_changed = (
+                ev.finalized_seating_fingerprint is not None
+                and current_fp != ev.finalized_seating_fingerprint
+            )
+            if not seating_changed:
+                raise ConflictError(
+                    f"Seating plan v{ev.accepted_plan_version} is already finalized and no seating-relevant changes have been made."
+                )
+
         candidate_job_id = f"job-{uuid.uuid4().hex[:12]}"
         job = OptimizationJob(job_id=candidate_job_id, event_id=event_id, organizer_id=organizer_id,
                               snapshot_event_version=ev.event_version, mode=mode)
@@ -338,6 +358,13 @@ class OptimizationService:
 
         plan.plan_version = self.store.next_plan_version(event_id)
         plan.base_event_version = job.snapshot_event_version
+        plan.seating_fingerprint = compute_seating_input_fingerprint(
+            problem.guests,
+            problem.tables,
+            problem.relationships,
+            problem.constraints,
+            problem.weights,
+        )
         final_job_status = (
             JobStatus.SUCCEEDED
             if plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)
@@ -381,7 +408,23 @@ class OptimizationService:
                 if not new_tid:
                     g.is_locked = False
                 changed.append(g)
-        updated_ev = self.store.commit_edit(ev, changed, plan)
+
+        tables = self.store.list_tables(event_id)
+        relationships = self.store.list_relationships(event_id)
+        constraints = self.store.list_constraints(event_id)
+        finalized_fp = compute_seating_input_fingerprint(
+            guests, tables, relationships, constraints, ev.weights
+        )
+        plan.seating_fingerprint = finalized_fp
+        updated_ev = self.store.commit_edit(
+            ev,
+            changed,
+            plan,
+            event_updates={
+                "accepted_plan_version": plan.plan_version,
+                "finalized_seating_fingerprint": finalized_fp,
+            },
+        )
 
         self.store.put_audit(
             AuditRecord(
@@ -411,3 +454,70 @@ class OptimizationService:
                 rate_limit_max=30,
             )
         return updated_ev, plan
+
+    def archive_latest_plan(self, event_id: str, organizer_id: str) -> dict[str, Any]:
+        """Soft-delete / archive the latest active seating plan without removing guests, venue, audits, or invite history."""
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        plans = self.store.list_plans(event_id, limit=5, include_deleted=False)
+        if not plans:
+            raise NotFoundError("No active seating plan exists to delete.")
+
+        latest = plans[0]
+        was_finalized = ev.accepted_plan_version == latest.plan_version
+        invites_sent = max(ev.invitations_sent_count, latest.invitations_sent_count)
+
+        latest.is_deleted = True
+        latest.status = "ARCHIVED"
+        latest.deleted_at = utc_now()
+        latest.deleted_by = organizer_id
+
+        event_updates: dict[str, Any] = {}
+        changed_guests: list[Any] = []
+        if was_finalized or ev.accepted_plan_version is None:
+            event_updates["accepted_plan_version"] = None
+            event_updates["finalized_seating_fingerprint"] = None
+            if was_finalized:
+                for g in self.store.list_all_guests(event_id):
+                    if g.assigned_table_id is not None and not g.is_locked:
+                        g.assigned_table_id = None
+                        changed_guests.append(g)
+
+        updated_ev = self.store.commit_edit(
+            ev,
+            changed_guests,
+            latest,
+            event_updates=event_updates,
+        )
+        self.store.put_audit(
+            AuditRecord(
+                audit_id=f"AUD-{uuid.uuid4().hex[:12]}",
+                event_id=event_id,
+                actor_id=organizer_id,
+                action="ARCHIVE_PLAN",
+                summary=(
+                    f"Archived latest seating plan v{latest.plan_version}"
+                    + (f" ({invites_sent} invitation record(s) preserved in history)" if invites_sent else "")
+                ),
+                event_version_before=ev.event_version,
+                event_version_after=updated_ev.event_version,
+                metadata={
+                    "archived_plan_version": latest.plan_version,
+                    "was_finalized": was_finalized,
+                    "invitations_previously_sent": invites_sent,
+                },
+            )
+        )
+        log_event(
+            "info",
+            "seating_plan_archived",
+            event_id=event_id,
+            plan_version=latest.plan_version,
+            was_finalized=was_finalized,
+            invitations_sent=invites_sent,
+        )
+        return {
+            "archived_plan_version": latest.plan_version,
+            "was_finalized": was_finalized,
+            "invitations_previously_sent": invites_sent,
+            "event": updated_ev.model_dump(mode="json"),
+        }

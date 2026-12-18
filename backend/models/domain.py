@@ -68,6 +68,8 @@ class Event(BaseModel):
     target_capacity: int = Field(default=420, ge=1, le=5000)
     event_version: int = Field(default=1, ge=1)
     accepted_plan_version: int | None = Field(default=None, ge=1)
+    finalized_seating_fingerprint: str | None = None
+    invitations_sent_count: int = Field(default=0, ge=0)
     zones: list[str] = Field(default_factory=lambda: list(DEFAULT_VENUE_ZONES))
     weights: SolverWeights = Field(default_factory=SolverWeights)
     schema_version: int = SCHEMA_VERSION

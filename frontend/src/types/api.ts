@@ -35,6 +35,8 @@ export interface EventDto {
   target_capacity: number;
   event_version: number;
   accepted_plan_version: number | null;
+  finalized_seating_fingerprint?: string | null;
+  invitations_sent_count?: number;
   zones: string[];
   weights: SolverWeightsDto;
   created_at: string;
@@ -181,6 +183,23 @@ export interface SeatingPlanDto {
   created_at: string;
 }
 
+export type SeatingLifecycleState =
+  | "NO_PLAN"
+  | "DRAFT"
+  | "FINALIZED_LOCKED"
+  | "FINALIZED_CHANGES_PENDING";
+
+export interface SeatingLifecycleDto {
+  state: SeatingLifecycleState;
+  can_generate_plan: boolean;
+  requires_reoptimization: boolean;
+  recommended_mode: PlanMode;
+  accepted_plan_version: number | null;
+  latest_plan_version: number | null;
+  seating_changed: boolean;
+  message: string;
+}
+
 export interface EventSummaryDto {
   event: EventDto;
   metrics: {
@@ -197,6 +216,10 @@ export interface EventSummaryDto {
     optimization_status: string;
   };
   active_plan: SeatingPlanDto | null;
+  latest_plan_version?: number | null;
+  latest_plan_status?: string | null;
+  invitations_sent_count?: number;
+  seating_lifecycle?: SeatingLifecycleDto;
 }
 
 export interface OptimizationJobDto {

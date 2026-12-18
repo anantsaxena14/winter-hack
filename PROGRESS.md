@@ -11,12 +11,12 @@
 
 ## Overall Implementation Progress
 
-`[████████████████░░░░] 81%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phase A [2%] + Phase B [4%] complete · Phases C–G Enhancements Pending [16%] · Phase 11 Submission Pending [3%])*
+`[█████████████████░░░] 84%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phases A–C [9%] complete · Phases D–G Enhancements Pending [13%] · Phase 11 Submission Pending [3%])*
 
-- **Current Phase:** Phase B — Guest Attributes, Family Representatives and Validation *(Complete)*
-- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%) — **Total Completed: 81%**
-- **Pending Phases:** Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%), Phase G (3%), Phase 11 (3%)
-- **Next Action:** Obtain user approval to start **Phase C — Finalized Seating Plan Lifecycle and Deletion (3%)**
+- **Current Phase:** Phase C — Finalized Seating Plan Lifecycle and Deletion *(Complete)*
+- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%), Phase C (3%) — **Total Completed: 84%**
+- **Pending Phases:** Phase D (3%), Phase E (4%), Phase F (3%), Phase G (3%), Phase 11 (3%)
+- **Next Action:** Obtain user approval to start **Phase D — Invitation Templates and Preview (3%)**
 
 ---
 
@@ -131,11 +131,11 @@
 - [x] Implement email validation rules (`evaluate_guest_email_requirement`, `evaluate_event_invitation_readiness`) covering single guests, single-member families, `invite_individually`, multi-member family representatives, shared-email duplicate warnings, and draft vs dispatch-blocking gates
 - [x] Add `GET /events/{id}/guests/readiness`, `PATCH /events/{id}/families/{fam}/representative`, and unified Add/Edit Guest modal + Family Representatives panel in `GuestsPage` (`frontend/src/pages/GuestsPage.tsx`)
 
-### [ ] Phase C — Finalized Seating Plan Lifecycle and Deletion (3%)
-- [ ] Add deterministic seating-input fingerprint tracking (`seating_fingerprint`) so non-seating edits (emails, templates, invite flags) do not mark seating stale
-- [ ] Lock `Generate Seating Plan` on frontend (`AppShell`, `DashboardPage`, `ResultsPage`) and reject redundant generation on backend (`OptimizationService`) when finalized plan matches current seating inputs
-- [ ] Surface configuration-changed notification + incremental `Update / Reoptimize Seating` action while keeping finalized plan active until approved
-- [ ] Implement soft-delete / archival of latest seating plan from `EventsPage` with confirmation dialog, sent-invitation warning, preserved audit/invitation history, and restored `Generate Seating Plan` CTA
+### [x] Phase C — Finalized Seating Plan Lifecycle and Deletion (3%)
+- [x] Add deterministic seating-input fingerprint tracking (`compute_seating_input_fingerprint`) so non-seating edits (emails, invite flags, notes, event title) never invalidate finalized seating
+- [x] Lock `Generate Seating Plan` on frontend (`AppShell`, `DashboardPage`) and reject redundant `POST /events/{id}/optimize` on backend (`409 Conflict`) when finalized plan matches current seating inputs
+- [x] Surface configuration-changed notification + incremental `Update / Reoptimize Seating` action while keeping finalized plan active until replacement is approved
+- [x] Implement soft-delete / archival (`DELETE /events/{id}/plans/latest`) from `EventsPage` with confirmation modal, sent-invitation warning, preserved guests/venue/constraints/audit/invitation history, and restored `Generate Seating Plan` CTA
 
 ### [ ] Phase D — Invitation Templates and Preview (3%)
 - [ ] Build responsive HTML + plain-text Default Wedding Invitation template populated dynamically from finalized seating without leaking sensitive solver/medical attributes
@@ -190,6 +190,7 @@
 | Phase 10D | Local browser E2E (`127.0.0.1:5173`) + Live AWS E2E (`Firebase -> API GW -> Authorizer -> Secrets Manager -> SFN -> DynamoDB -> SES`) + final `pytest` | `verify_aws_firebase_e2e.py` & `.\.venv\Scripts\pytest.exe -v` | **Live AWS `OPTIMAL` `0` violations, `403 ONBOARDING_REQUIRED` verified, SES `ACCEPTED_BY_SES` verified, `61 passed in 17.25s`** |
 | Phase A | Frontend `typecheck` + `build` & full `pytest` suite (incl. Dashboard state & cleanup tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2068 modules (`3.66s`); 64 passed in 12.44s** |
 | Phase B | Frontend `typecheck` + `build` & full `pytest` suite (incl. email/family readiness & CSV tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2069 modules (`3.23s`); 67 passed in 8.71s** |
+| Phase C | Frontend `typecheck` + `build` & full `pytest` suite (incl. finalized lock, fingerprint & plan archival tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2069 modules (`3.44s`); 69 passed in 8.86s** |
 
 ---
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -15,7 +17,9 @@ from solver.models import (
     GuestRelationship,
     RelationType,
     RsvpStatus,
+    SeatingConstraint,
     SolverProblem,
+    SolverWeights,
     Table,
 )
 
@@ -418,3 +422,81 @@ def evaluate_event_invitation_readiness(guests: list[Guest]) -> dict[str, Any]:
         "families": families_summary,
         "duplicate_email_warnings": duplicate_email_warnings,
     }
+
+
+def compute_seating_input_fingerprint(
+    guests: list[Guest],
+    tables: list[Table],
+    relationships: list[GuestRelationship],
+    constraints: list[SeatingConstraint],
+    weights: SolverWeights | None = None,
+) -> str:
+    """Compute a deterministic hash strictly over seating-relevant attributes.
+
+    Excludes non-seating metadata (emails, invitation flags, dietary notes, event name/venue)
+    so updating emails or templates does not invalidate a finalized seating plan.
+    """
+    payload = {
+        "guests": [
+            {
+                "guest_id": g.guest_id,
+                "family_id": g.family_id,
+                "rsvp_status": g.rsvp_status.value,
+                "age_category": g.age_category.value,
+                "is_elderly": g.is_elderly,
+                "requires_wheelchair": g.requires_wheelchair,
+                "is_vip": g.is_vip,
+                "mandatory_warmth": g.mandatory_warmth,
+                "mandatory_group_id": g.mandatory_group_id,
+                "preferred_zone": g.preferred_zone,
+                "preferred_table_id": g.preferred_table_id,
+                "prefer_with_guest_ids": sorted(g.prefer_with_guest_ids),
+                "avoid_guest_ids": sorted(g.avoid_guest_ids),
+                "assigned_table_id": g.assigned_table_id,
+                "is_locked": g.is_locked,
+            }
+            for g in sorted(guests, key=lambda x: x.guest_id)
+        ],
+        "tables": [
+            {
+                "table_id": t.table_id,
+                "capacity": t.capacity,
+                "wheelchair_capacity": t.wheelchair_capacity,
+                "zone": t.zone,
+                "warmth_rating": t.warmth_rating,
+                "draught_exposure": t.draught_exposure.value,
+                "near_entrance": t.near_entrance,
+                "near_stage": t.near_stage,
+                "is_accessible": t.is_accessible,
+                "is_vip_only": t.is_vip_only,
+                "allowed_group_ids": sorted(t.allowed_group_ids),
+                "is_available": t.is_available,
+            }
+            for t in sorted(tables, key=lambda x: x.table_id)
+        ],
+        "relationships": [
+            {
+                "rel_id": r.rel_id,
+                "guest_a_id": r.guest_a_id,
+                "guest_b_id": r.guest_b_id,
+                "relation_type": r.relation_type.value,
+                "is_mandatory": r.is_mandatory,
+                "weight": r.weight,
+            }
+            for r in sorted(relationships, key=lambda x: x.rel_id)
+        ],
+        "constraints": [
+            {
+                "constraint_id": c.constraint_id,
+                "scope": c.scope,
+                "rule_type": c.rule_type.value,
+                "is_mandatory": c.is_mandatory,
+                "weight": c.weight,
+                "params": c.params,
+            }
+            for c in sorted(constraints, key=lambda x: x.constraint_id)
+        ],
+        "weights": weights.model_dump(mode="json") if weights else SolverWeights().model_dump(mode="json"),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()

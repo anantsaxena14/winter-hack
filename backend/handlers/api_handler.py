@@ -535,9 +535,14 @@ def handle_api_request(
                     active_store.get_event(event_id, organizer_id=organizer_id)
                     plans = active_store.list_plans(event_id)
                     return json_response(200, {"items": [p.model_dump(mode="json") for p in plans]}, origin=origin)
+                if len(segments) == 4 and segments[3] == "latest" and method == "DELETE":
+                    res = op_svc.archive_latest_plan(event_id, organizer_id)
+                    return json_response(200, res, origin=origin)
                 if len(segments) == 4 and method == "GET":
                     active_store.get_event(event_id, organizer_id=organizer_id)
                     plan = active_store.get_plan(event_id, int(segments[3]))
+                    if plan.is_deleted:
+                        raise NotFoundError(f"Plan version {segments[3]} has been archived.")
                     return json_response(200, plan.model_dump(mode="json"), origin=origin)
                 if len(segments) == 5 and segments[4] == "accept" and method == "POST":
                     ev, plan = op_svc.accept_plan(event_id, organizer_id, int(segments[3]))

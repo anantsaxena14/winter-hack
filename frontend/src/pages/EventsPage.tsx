@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Calendar, CheckCircle2, MapPin, Plus, Users } from "lucide-react";
+import { Calendar, CheckCircle2, MapPin, Plus, Trash2, TriangleAlert, Users } from "lucide-react";
 import { Badge, Button, Card, Modal, SectionHeader } from "@/components/Primitives";
 import { seatingApi } from "@/services/api";
-import type { EventDto } from "@/types/api";
+import type { EventDto, EventSummaryDto } from "@/types/api";
 
 interface EventsPageProps {
   events: EventDto[];
   activeEventId: string | null;
+  activeSummary?: EventSummaryDto;
   onSelectEvent: (id: string) => void;
   openCreateRequested?: boolean;
   onConsumeCreateRequest?: () => void;
@@ -16,12 +17,15 @@ interface EventsPageProps {
 export function EventsPage({
   events,
   activeEventId,
+  activeSummary,
   onSelectEvent,
   openCreateRequested = false,
   onConsumeCreateRequest,
 }: EventsPageProps) {
   const qc = useQueryClient();
   const [modalOpen, setModalOpen] = useState(openCreateRequested);
+  const [deleteTarget, setDeleteTarget] = useState<EventDto | null>(null);
+  const [planActionNotice, setPlanActionNotice] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [eventDate, setEventDate] = useState("2026-12-22");
   const [venue, setVenue] = useState("Heritage Ballroom & Heated Courtyard");
@@ -50,6 +54,20 @@ export function EventsPage({
     },
   });
 
+  const deletePlanMut = useMutation({
+    mutationFn: (targetEventId: string) => seatingApi.deleteLatestPlan(targetEventId),
+    onSuccess: (res, targetEventId) => {
+      setDeleteTarget(null);
+      setPlanActionNotice(
+        `Archived seating plan v${res.archived_plan_version}. Active plan reference cleared and Generate Seating Plan restored (guests, venue, constraints, and audit/invitation records preserved).`
+      );
+      qc.invalidateQueries({ queryKey: ["events"] });
+      qc.invalidateQueries({ queryKey: ["event-summary", targetEventId] });
+      qc.invalidateQueries({ queryKey: ["plans", targetEventId] });
+      qc.invalidateQueries({ queryKey: ["guests", targetEventId] });
+    },
+  });
+
   return (
     <div className="space-y-6">
       <SectionHeader
@@ -62,9 +80,20 @@ export function EventsPage({
         }
       />
 
+      {planActionNotice ? (
+        <Card className="bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-xs text-[var(--color-success-text)]">
+          {planActionNotice}
+        </Card>
+      ) : null}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {events.map((ev) => {
           const isCurrent = ev.event_id === activeEventId;
+          const latestVersion =
+            isCurrent && activeSummary?.latest_plan_version !== undefined
+              ? activeSummary.latest_plan_version
+              : ev.accepted_plan_version;
+          const hasPlanToDelete = latestVersion !== null || ev.accepted_plan_version !== null;
           return (
             <Card
               key={ev.event_id}
@@ -112,7 +141,20 @@ export function EventsPage({
                 </div>
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap justify-end gap-2">
+                {hasPlanToDelete ? (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      deletePlanMut.reset();
+                      setDeleteTarget(ev);
+                    }}
+                  >
+                    Delete Latest Seating Plan
+                  </Button>
+                ) : null}
                 <Button
                   variant={isCurrent ? "secondary" : "primary"}
                   size="sm"
@@ -125,6 +167,61 @@ export function EventsPage({
           );
         })}
       </div>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete Latest Seating Plan?"
+      >
+        {deleteTarget ? (
+          <div className="space-y-4">
+            <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
+              This will archive the latest seating plan for <strong>{deleteTarget.name}</strong>, remove it from
+              active use, clear the active finalized-plan reference, and restore the{" "}
+              <strong>Generate Seating Plan</strong> button.
+            </p>
+
+            <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--color-surface-muted)] border border-[var(--color-border)] text-xs text-[var(--color-text-secondary)] space-y-1">
+              <p className="font-semibold text-[var(--color-text-primary)]">Preserved automatically:</p>
+              <p>All guests, family groups, tables, venue zones, constraints, audit logs, and invitation history stay intact.</p>
+            </div>
+
+            {((deleteTarget.event_id === activeEventId
+              ? activeSummary?.invitations_sent_count ?? deleteTarget.invitations_sent_count
+              : deleteTarget.invitations_sent_count) ?? 0) > 0 ? (
+              <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs text-[var(--color-warning-text)] flex items-start gap-2">
+                <TriangleAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  <strong>Warning: Invitations have already been sent for this plan.</strong> Deleting the plan does not
+                  unsend already-delivered emails; guests may need updated seating details once you generate a new plan.
+                </span>
+              </div>
+            ) : null}
+
+            {deletePlanMut.error ? (
+              <p role="alert" className="text-xs text-[var(--color-danger-text)]">
+                {deletePlanMut.error.message}
+              </p>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                loading={deletePlanMut.isPending}
+                loadingText="Archiving plan..."
+                onClick={() => {
+                  if (!deletePlanMut.isPending) deletePlanMut.mutate(deleteTarget.event_id);
+                }}
+              >
+                Confirm Delete Plan
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Create Wedding Event">
         <form

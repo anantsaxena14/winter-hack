@@ -226,6 +226,14 @@ export const seatingApi = {
       { method: "POST" }
     ),
 
+  deleteLatestPlan: (eventId: string) =>
+    apiRequest<{
+      archived_plan_version: number;
+      was_finalized: boolean;
+      invitations_previously_sent: number;
+      event: EventDto;
+    }>(`/events/${eventId}/plans/latest`, { method: "DELETE" }),
+
   validateMove: (eventId: string, guestId: string, targetTableId: string) =>
     apiRequest<ValidateMoveResponse>(`/events/${eventId}/plans/active/validate-move`, {
       method: "POST",

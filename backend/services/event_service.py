@@ -24,6 +24,7 @@ from backend.repositories.dynamodb_repo import (
     ValidationError,
 )
 from backend.validators.input_validator import (
+    compute_seating_input_fingerprint,
     evaluate_event_invitation_readiness,
     evaluate_guest_email_requirement,
     export_guests_csv,
@@ -80,27 +81,71 @@ class EventService:
 
     def get_event_summary(self, event_id: str, organizer_id: str) -> dict[str, Any]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        guests = self.store.guest_stats(event_id)
+        all_guests = self.store.list_all_guests(event_id)
         tables = self.store.list_tables(event_id)
+        relationships = self.store.list_relationships(event_id)
+        constraints = self.store.list_constraints(event_id)
+        plans = self.store.list_plans(event_id, limit=5, include_deleted=False)
+        latest_plan = plans[0] if plans else None
+
         active_plan: SeatingPlan | None = None
         if ev.accepted_plan_version is not None:
             try:
-                active_plan = self.store.get_plan(event_id, ev.accepted_plan_version)
+                cand = self.store.get_plan(event_id, ev.accepted_plan_version)
+                if not cand.is_deleted:
+                    active_plan = cand
             except NotFoundError:
                 active_plan = None
 
-        confirmed = sum(status == RsvpStatus.CONFIRMED for status, _ in guests)
-        pending = sum(status == RsvpStatus.PENDING for status, _ in guests)
-        cancelled = sum(status == RsvpStatus.CANCELLED for status, _ in guests)
+        confirmed = sum(g.rsvp_status == RsvpStatus.CONFIRMED for g in all_guests)
+        pending = sum(g.rsvp_status == RsvpStatus.PENDING for g in all_guests)
+        cancelled = sum(g.rsvp_status == RsvpStatus.CANCELLED for g in all_guests)
         avail_seats = sum(t.capacity for t in tables if t.is_available)
         assigned_count = len(active_plan.assignments) if active_plan else sum(
-            1 for status, seat in guests if status == RsvpStatus.CONFIRMED and seat
+            1 for g in all_guests if g.rsvp_status == RsvpStatus.CONFIRMED and g.assigned_table_id
         )
+
+        current_fp = compute_seating_input_fingerprint(
+            all_guests, tables, relationships, constraints, ev.weights
+        )
+        seating_changed = False
+        if ev.accepted_plan_version is None:
+            if latest_plan is None:
+                lifecycle_state = "NO_PLAN"
+                can_generate = True
+                recommended_mode = "INITIAL"
+                lifecycle_msg = "No seating plan generated yet."
+            else:
+                lifecycle_state = "DRAFT"
+                can_generate = True
+                recommended_mode = "INITIAL"
+                lifecycle_msg = f"Draft Plan v{latest_plan.plan_version} is available for review, regeneration, or finalization."
+        else:
+            seating_changed = (
+                ev.finalized_seating_fingerprint is not None
+                and current_fp != ev.finalized_seating_fingerprint
+            )
+            if not seating_changed:
+                lifecycle_state = "FINALIZED_LOCKED"
+                can_generate = False
+                recommended_mode = "INCREMENTAL"
+                lifecycle_msg = (
+                    f"Plan v{ev.accepted_plan_version} is finalized and matches your current seating inputs. "
+                    "Reoptimization is locked until seating details change."
+                )
+            else:
+                lifecycle_state = "FINALIZED_CHANGES_PENDING"
+                can_generate = True
+                recommended_mode = "INCREMENTAL"
+                lifecycle_msg = (
+                    f"Seating configuration changed since Plan v{ev.accepted_plan_version} was finalized. "
+                    "Update seating incrementally while preserving your finalized plan until approved."
+                )
 
         return {
             "event": ev.model_dump(mode="json"),
             "metrics": {
-                "total_guests": len(guests),
+                "total_guests": len(all_guests),
                 "confirmed_guests": confirmed,
                 "pending_rsvps": pending,
                 "cancelled_guests": cancelled,
@@ -113,6 +158,23 @@ class EventService:
                 "optimization_status": active_plan.solver_status.value if active_plan else "NOT_RUN",
             },
             "active_plan": active_plan.model_dump(mode="json") if active_plan else None,
+            "latest_plan_version": latest_plan.plan_version if latest_plan else None,
+            "latest_plan_status": latest_plan.status if latest_plan else None,
+            "invitations_sent_count": max(
+                ev.invitations_sent_count,
+                active_plan.invitations_sent_count if active_plan else 0,
+                latest_plan.invitations_sent_count if latest_plan else 0,
+            ),
+            "seating_lifecycle": {
+                "state": lifecycle_state,
+                "can_generate_plan": can_generate,
+                "requires_reoptimization": seating_changed,
+                "recommended_mode": recommended_mode,
+                "accepted_plan_version": ev.accepted_plan_version,
+                "latest_plan_version": latest_plan.plan_version if latest_plan else None,
+                "seating_changed": seating_changed,
+                "message": lifecycle_msg,
+            },
         }
 
     def update_event(
@@ -432,6 +494,13 @@ class EventService:
             raise ValidationError("; ".join(ver.violations))
 
         guest.assigned_table_id = target_table_id
+        new_fp = compute_seating_input_fingerprint(
+            list(guest_map.values()),
+            problem.tables,
+            problem.relationships,
+            problem.constraints,
+            ev.weights,
+        )
         new_ver_num = self.store.next_plan_version(event_id)
         plan = SeatingPlan(
             plan_version=new_ver_num,
@@ -441,11 +510,20 @@ class EventService:
             solver_status=SolverStatus.FEASIBLE,
             satisfaction_score=ver.satisfaction_score,
             mandatory_violations=0,
+            seating_fingerprint=new_fp,
             assignments=candidate,
             disruption_metrics=compute_disruption_metrics(prev_assignments, candidate),
             created_at=utc_now(),
         )
-        updated_ev = self.store.commit_edit(ev, [guest], plan)
+        updated_ev = self.store.commit_edit(
+            ev,
+            [guest],
+            plan,
+            event_updates={
+                "accepted_plan_version": plan.plan_version,
+                "finalized_seating_fingerprint": new_fp,
+            },
+        )
         self._audit(
             event_id,
             organizer_id,

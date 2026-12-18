@@ -215,6 +215,11 @@ class SeatingPlan(BaseModel):
     objective_value: float | None = None
     objective_bound: float | None = None
     execution_ms: int = Field(default=0, ge=0)
+    seating_fingerprint: str | None = None
+    is_deleted: bool = False
+    deleted_at: datetime | None = None
+    deleted_by: str | None = None
+    invitations_sent_count: int = Field(default=0, ge=0)
     assignments: dict[str, str] = Field(default_factory=dict)
     unassigned_guests: dict[str, str] = Field(default_factory=dict)
     disruption_metrics: DisruptionMetrics = Field(default_factory=DisruptionMetrics)

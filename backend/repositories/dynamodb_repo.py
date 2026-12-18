@@ -198,10 +198,19 @@ class DynamoEventStore:
             raise
         return Event.model_validate(from_dynamodb_safe(resp["Attributes"]))
 
-    def commit_edit(self, event: Event, guests: list[Guest], plan: SeatingPlan | None = None) -> Event:
+    def commit_edit(
+        self,
+        event: Event,
+        guests: list[Guest],
+        plan: SeatingPlan | None = None,
+        event_updates: dict[str, Any] | None = None,
+    ) -> Event:
         """Publish the new event revision together with a guest edit or accepted plan."""
-        updated = event.model_copy(update={"event_version": event.event_version + 1, "updated_at": utc_now()})
-        if plan:
+        update_payload: dict[str, Any] = {"event_version": event.event_version + 1, "updated_at": utc_now()}
+        if event_updates:
+            update_payload.update(event_updates)
+        updated = event.model_copy(update=update_payload)
+        if plan and not plan.is_deleted and ("accepted_plan_version" not in (event_updates or {})):
             updated.accepted_plan_version = plan.plan_version
         writes = [{"Put": {"TableName": self.table_name, "Item": serialize_event(updated),
                            "ConditionExpression": "event_version = :v",
@@ -453,7 +462,7 @@ class DynamoEventStore:
                 if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
                     raise
                 # Seed once from existing plans. A concurrent initializer cannot reset the counter.
-                latest = self.list_plans(event_id, limit=1)
+                latest = self.list_plans(event_id, limit=1, include_deleted=True)
                 return self.table.update_item(
                     Key=key, UpdateExpression="SET last_version = if_not_exists(last_version, :base) + :one",
                     ExpressionAttributeValues={":base": latest[0].plan_version if latest else 0, ":one": 1},
@@ -495,13 +504,16 @@ class DynamoEventStore:
             raise
         return job
 
-    def list_plans(self, event_id: str, limit: int = 20) -> list[SeatingPlan]:
+    def list_plans(self, event_id: str, limit: int = 20, include_deleted: bool = False) -> list[SeatingPlan]:
         items, _ = self._query_page(
-            limit=limit,
+            limit=max(limit * 2, 50) if not include_deleted else limit,
             KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("PLAN#"),
             ScanIndexForward=False, ConsistentRead=True,
         )
-        return [SeatingPlan.model_validate(_strip_dynamo_keys(it)) for it in items]
+        plans = [SeatingPlan.model_validate(_strip_dynamo_keys(it)) for it in items]
+        if not include_deleted:
+            plans = [p for p in plans if not p.is_deleted]
+        return plans[:limit]
 
     def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
         resp = with_backoff(lambda: self.table.get_item(Key=plan_key(event_id, plan_version), ConsistentRead=True))
@@ -646,10 +658,18 @@ class InMemoryEventStore:
             self.events[event_id] = updated
             return updated.model_copy(deep=True)
 
-    def commit_edit(self, event: Event, guests: list[Guest], plan: SeatingPlan | None = None) -> Event:
+    def commit_edit(
+        self,
+        event: Event,
+        guests: list[Guest],
+        plan: SeatingPlan | None = None,
+        event_updates: dict[str, Any] | None = None,
+    ) -> Event:
         with self._lock:
-            updates = {"accepted_plan_version": plan.plan_version} if plan else None
-            updated = self.bump_event_version(event.event_id, event.event_version, updates)
+            updates: dict[str, Any] = dict(event_updates or {})
+            if plan and not plan.is_deleted and "accepted_plan_version" not in updates:
+                updates["accepted_plan_version"] = plan.plan_version
+            updated = self.bump_event_version(event.event_id, event.event_version, updates or None)
             if plan:
                 self.put_plan(event.event_id, plan)
             self.batch_put_guests(event.event_id, guests)
@@ -804,9 +824,12 @@ class InMemoryEventStore:
             job.execution_arn = current.execution_arn
             return self.put_job(job)
 
-    def list_plans(self, event_id: str, limit: int = 20) -> list[SeatingPlan]:
+    def list_plans(self, event_id: str, limit: int = 20, include_deleted: bool = False) -> list[SeatingPlan]:
         pmap = self.plans.get(event_id, {}).copy()
-        return [_copy_plan(pmap[v]) for v in sorted(pmap, reverse=True)[:limit]]
+        ordered = [_copy_plan(pmap[v]) for v in sorted(pmap, reverse=True)]
+        if not include_deleted:
+            ordered = [p for p in ordered if not p.is_deleted]
+        return ordered[:limit]
 
     def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
         plan = self.plans.get(event_id, {}).get(plan_version)

@@ -229,6 +229,7 @@ function SeatingAppContent() {
           <EventsPage
             events={events}
             activeEventId={activeEventId}
+            activeSummary={summary}
             onSelectEvent={(id) => {
               setSelectedEventId(id);
               setActiveJobId(null);
@@ -330,7 +331,10 @@ function SeatingAppContent() {
         setSelectedEventId(id);
         setActiveJobId(null);
       }}
-      onGeneratePlan={() => handleGeneratePlan("INITIAL", false)}
+      seatingLifecycle={summary?.seating_lifecycle}
+      onGeneratePlan={() =>
+        handleGeneratePlan(summary?.seating_lifecycle?.recommended_mode ?? "INITIAL", false)
+      }
       isOptimizing={isOptimizing || startOpt.isPending}
       session={session}
     >

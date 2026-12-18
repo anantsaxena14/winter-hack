@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { Badge, Button } from "@/components/Primitives";
 import { isFirebaseConfigured, type AuthSession } from "@/services/auth";
-import type { EventDto } from "@/types/api";
+import type { EventDto, SeatingLifecycleDto } from "@/types/api";
 import type { AppRoute } from "@/types/ui";
 
 interface NavItem {
@@ -45,6 +45,7 @@ interface AppShellProps {
   events: EventDto[];
   activeEventId: string | null;
   onSelectEvent: (eventId: string) => void;
+  seatingLifecycle?: SeatingLifecycleDto;
   onGeneratePlan: () => void;
   isOptimizing: boolean;
   session: AuthSession | null;
@@ -57,6 +58,7 @@ export function AppShell({
   events,
   activeEventId,
   onSelectEvent,
+  seatingLifecycle,
   onGeneratePlan,
   isOptimizing,
   session,
@@ -192,18 +194,30 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <Button
-              variant="primary"
-              size="md"
-              icon={<Play className="w-3.5 h-3.5" />}
-              loading={isOptimizing}
-              loadingText="Generating plan..."
-              onClick={onGeneratePlan}
-              disabled={!activeEventId}
-            >
-              <span className="hidden sm:inline">Generate Seating Plan</span>
-              <span className="sm:hidden">Optimize</span>
-            </Button>
+            {seatingLifecycle?.state === "FINALIZED_LOCKED" ? (
+              <Badge tone="success" icon={<CheckCircle2 className="w-3.5 h-3.5" />}>
+                Finalized · Plan v{seatingLifecycle.accepted_plan_version}
+              </Badge>
+            ) : (
+              <Button
+                variant="primary"
+                size="md"
+                icon={<Play className="w-3.5 h-3.5" />}
+                loading={isOptimizing}
+                loadingText="Generating plan..."
+                onClick={onGeneratePlan}
+                disabled={!activeEventId}
+              >
+                <span className="hidden sm:inline">
+                  {seatingLifecycle?.state === "FINALIZED_CHANGES_PENDING"
+                    ? "Update Seating Plan"
+                    : "Generate Seating Plan"}
+                </span>
+                <span className="sm:hidden">
+                  {seatingLifecycle?.state === "FINALIZED_CHANGES_PENDING" ? "Reoptimize" : "Optimize"}
+                </span>
+              </Button>
+            )}
           </div>
         </header>
 
