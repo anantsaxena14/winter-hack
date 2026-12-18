@@ -20,9 +20,9 @@ export function TablesPage({
   const [addOpen, setAddOpen] = useState(false);
   const [name, setName] = useState("");
   const [zone, setZone] = useState(zones[0] || "Warm Indoor Pavilion");
-  const [capacity, setCapacity] = useState(10);
-  const [wcCapacity, setWcCapacity] = useState(1);
-  const [warmth, setWarmth] = useState(4);
+  const [capacity, setCapacity] = useState("");
+  const [wcCapacity, setWcCapacity] = useState("");
+  const [warmth, setWarmth] = useState("");
   const [isVipOnly, setIsVipOnly] = useState(false);
 
   const occByTable: Record<string, number> = {};
@@ -40,10 +40,10 @@ export function TablesPage({
       {
         table_id: `T-${Date.now().toString(36).toUpperCase()}`,
         name: name.trim(),
-        capacity: Number(capacity),
-        wheelchair_capacity: Number(wcCapacity),
+        capacity: Math.max(1, Number(capacity || 10)),
+        wheelchair_capacity: Math.max(0, Number(wcCapacity || 1)),
         zone,
-        warmth_rating: Number(warmth),
+        warmth_rating: Math.min(5, Math.max(1, Number(warmth || 4))),
         is_vip_only: isVipOnly,
         x: 100 + ((idx - 1) % 6) * 140,
         y: 100 + Math.floor((idx - 1) / 6) * 140,
@@ -52,6 +52,10 @@ export function TablesPage({
         onSuccess: () => {
           setAddOpen(false);
           setName("");
+          setCapacity("");
+          setWcCapacity("");
+          setWarmth("");
+          setIsVipOnly(false);
         },
       }
     );
@@ -200,15 +204,15 @@ export function TablesPage({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label htmlFor="t-cap" className="text-xs font-medium">Capacity</label>
-              <input id="t-cap" type="number" min={1} max={50} value={capacity} onChange={(e) => setCapacity(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
+              <input id="t-cap" type="number" min={1} max={50} placeholder="10" value={capacity} onChange={(e) => setCapacity(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
             </div>
             <div className="space-y-1">
               <label htmlFor="t-wc" className="text-xs font-medium">WC Slots</label>
-              <input id="t-wc" type="number" min={0} max={50} value={wcCapacity} onChange={(e) => setWcCapacity(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
+              <input id="t-wc" type="number" min={0} max={50} placeholder="1" value={wcCapacity} onChange={(e) => setWcCapacity(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
             </div>
             <div className="space-y-1">
               <label htmlFor="t-warm" className="text-xs font-medium">Warmth (1–5)</label>
-              <input id="t-warm" type="number" min={1} max={5} value={warmth} onChange={(e) => setWarmth(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
+              <input id="t-warm" type="number" min={1} max={5} placeholder="4" value={warmth} onChange={(e) => setWarmth(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
             </div>
           </div>
           <label className="flex items-center gap-2 text-xs cursor-pointer">

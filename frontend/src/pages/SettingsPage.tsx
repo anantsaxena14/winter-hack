@@ -9,7 +9,7 @@ export function SettingsPage({ event }: { event: EventDto | undefined }) {
   const qc = useQueryClient();
   const [name, setName] = useState(event?.name || "");
   const [venue, setVenue] = useState(event?.venue || "");
-  const [capacity, setCapacity] = useState(event?.target_capacity || 420);
+  const [capacity, setCapacity] = useState(event?.target_capacity ? String(event.target_capacity) : "");
   const [zones, setZones] = useState<string[]>(event?.zones || []);
   const [newZone, setNewZone] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -18,7 +18,7 @@ export function SettingsPage({ event }: { event: EventDto | undefined }) {
     if (event) {
       setName(event.name);
       setVenue(event.venue);
-      setCapacity(event.target_capacity);
+      setCapacity(String(event.target_capacity));
       setZones(event.zones);
     }
   }, [event]);
@@ -28,7 +28,7 @@ export function SettingsPage({ event }: { event: EventDto | undefined }) {
       seatingApi.updateEvent(event!.event_id, event!.event_version, {
         name: name.trim(),
         venue: venue.trim(),
-        target_capacity: Number(capacity),
+        target_capacity: Math.max(1, Number(capacity || event?.target_capacity || 420)),
         zones,
       }),
     onSuccess: (updated) => {
@@ -107,8 +107,10 @@ export function SettingsPage({ event }: { event: EventDto | undefined }) {
               <input
                 id="set-cap"
                 type="number"
+                min={1}
+                placeholder="420"
                 value={capacity}
-                onChange={(e) => setCapacity(Number(e.target.value))}
+                onChange={(e) => setCapacity(e.target.value)}
                 className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
               />
             </div>

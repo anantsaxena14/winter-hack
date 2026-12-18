@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
 from dataclasses import dataclass
 from email.mime.application import MIMEApplication
@@ -194,7 +195,10 @@ class EmailService:
                 note="Message accepted by Amazon SES for dispatch (inbox delivery depends on recipient server / sandbox status).",
             )
         except ClientError as exc:
-            err_code = exc.response.get("Error", {}).get("Code", "ClientError")
+            err_info = exc.response.get("Error", {})
+            err_code = str(err_info.get("Code") or "ClientError")
+            raw_msg = str(err_info.get("Message") or "")
+            safe_msg = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "[recipient]", raw_msg).strip()
             if self.store is not None and idempotency_key:
                 self.store.update_email_idempotency(idempotency_key, f"FAILED:{err_code}", None)
             log_event(
@@ -202,12 +206,22 @@ class EmailService:
                 "email_delivery_failed",
                 template_name=template_name,
                 error_code=err_code,
+                error_reason=safe_msg[:180],
                 recipient_hash=_recipient_hash(clean_to),
             )
+            if err_code == "MessageRejected" and ("not verified" in raw_msg.lower() or "sandbox" in raw_msg.lower()):
+                note = (
+                    f"Amazon SES Sandbox rejected this recipient ({err_code}): this email address is not verified in "
+                    f"{self.region_name}. Verify the recipient in AWS SES or request SES Production Access. Core workflow preserved."
+                )
+            elif safe_msg:
+                note = f"SES rejected or failed ({err_code}: {safe_msg[:180]}). Core workflow preserved."
+            else:
+                note = f"SES rejected or failed ({err_code}). Core workflow preserved."
             return EmailDeliveryResult(
                 status="FAILED",
                 template_name=template_name,
-                note=f"SES rejected or failed ({err_code}). Core workflow preserved.",
+                note=note,
             )
         except Exception as exc:
             if self.store is not None and idempotency_key:

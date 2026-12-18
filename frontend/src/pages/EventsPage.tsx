@@ -27,9 +27,9 @@ export function EventsPage({
   const [deleteTarget, setDeleteTarget] = useState<EventDto | null>(null);
   const [planActionNotice, setPlanActionNotice] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [eventDate, setEventDate] = useState("2026-12-22");
-  const [venue, setVenue] = useState("Heritage Ballroom & Heated Courtyard");
-  const [capacity, setCapacity] = useState(420);
+  const [eventDate, setEventDate] = useState("");
+  const [venue, setVenue] = useState("");
+  const [capacity, setCapacity] = useState("");
 
   useEffect(() => {
     if (openCreateRequested) {
@@ -42,14 +42,17 @@ export function EventsPage({
     mutationFn: () =>
       seatingApi.createEvent({
         name: name.trim(),
-        event_date: eventDate,
-        venue: venue.trim(),
-        target_capacity: Number(capacity),
+        event_date: eventDate || "2026-12-22",
+        venue: venue.trim() || "Wedding Venue",
+        target_capacity: Math.max(1, Number(capacity || 400)),
       }),
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ["events"] });
       setModalOpen(false);
       setName("");
+      setEventDate("");
+      setVenue("");
+      setCapacity("");
       onSelectEvent(created.event_id);
     },
   });
@@ -255,6 +258,7 @@ export function EventsPage({
               type="text"
               value={venue}
               onChange={(e) => setVenue(e.target.value)}
+              placeholder="e.g. Heritage Ballroom & Heated Courtyard"
               className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
             />
           </div>
@@ -280,7 +284,8 @@ export function EventsPage({
                 type="number"
                 min={1}
                 value={capacity}
-                onChange={(e) => setCapacity(Number(e.target.value))}
+                onChange={(e) => setCapacity(e.target.value)}
+                placeholder="400"
                 className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
               />
             </div>

@@ -685,6 +685,11 @@ export function InvitationsPage({
                 <Mail className="w-4 h-4 text-[var(--color-sage-strong)]" />
                 Send Test Invitation
               </h2>
+              <p className="text-xs text-[var(--color-text-secondary)]">
+                In AWS SES Sandbox mode (<code>ap-southeast-2</code>), emails can only be delivered to AWS-verified
+                test recipients (such as <code>anantsaxena860@gmail.com</code>) until the recipient verifies their
+                address or SES Production Access is enabled.
+              </p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input type="email" aria-label="Test recipient email address" value={testEmail} onChange={(e) => setTestEmail(e.target.value)} placeholder="your-verified@email.com" className="flex-1 h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
                 <Button icon={<Send className="w-3.5 h-3.5" />} disabled={!testEmail.trim()} loading={testSendMut.isPending} loadingText="Sending test..." onClick={() => testSendMut.mutate()}>
