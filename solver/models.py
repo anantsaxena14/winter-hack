@@ -7,9 +7,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
+
+_GUEST_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def utc_now() -> datetime:
@@ -61,6 +65,8 @@ class Guest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str | None = Field(default=None, max_length=254)
     family_id: str | None = Field(default=None, max_length=64)
+    invite_individually: bool = False
+    is_family_representative: bool = False
     rsvp_status: RsvpStatus = RsvpStatus.CONFIRMED
     age_category: AgeCategory = AgeCategory.ADULT
     is_elderly: bool = False
@@ -78,9 +84,22 @@ class Guest(BaseModel):
     is_locked: bool = False
 
     @model_validator(mode="after")
-    def _sync_elderly_age(self) -> "Guest":
+    def _sync_elderly_and_normalize_fields(self) -> "Guest":
         if self.age_category == AgeCategory.ELDER:
             self.is_elderly = True
+        if self.family_id is not None:
+            fam = self.family_id.strip()
+            self.family_id = fam or None
+        if self.email is not None:
+            clean_email = self.email.strip()
+            if not clean_email:
+                self.email = None
+            else:
+                if clean_email[0] in _FORMULA_PREFIXES or not _GUEST_EMAIL_RE.match(clean_email):
+                    raise ValueError(f"Invalid email address '{clean_email}' for guest '{self.guest_id}'.")
+                self.email = clean_email
+        if self.invite_individually and self.is_family_representative:
+            self.is_family_representative = False
         return self
 
 

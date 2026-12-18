@@ -44,7 +44,10 @@ export interface EventDto {
 export interface GuestDto {
   guest_id: string;
   name: string;
+  email: string | null;
   family_id: string | null;
+  invite_individually: boolean;
+  is_family_representative: boolean;
   rsvp_status: RsvpStatus;
   age_category: AgeCategory;
   is_elderly: boolean;
@@ -60,6 +63,55 @@ export interface GuestDto {
   notes: string | null;
   assigned_table_id: string | null;
   is_locked: boolean;
+}
+
+export type GuestWritePayload = Partial<GuestDto> & {
+  enforce_email_validation?: boolean;
+  save_as_draft?: boolean;
+};
+
+export interface BlockingGuestDto {
+  guest_id: string;
+  name: string;
+  family_id: string | null;
+  reason: string;
+}
+
+export interface FamilyIssueDto {
+  family_id: string;
+  reason: string;
+  member_ids: string[];
+}
+
+export interface FamilyInvitationSummaryDto {
+  family_id: string;
+  total_active: number;
+  individual_count: number;
+  combined_count: number;
+  representative_guest_id: string | null;
+  representative_name: string | null;
+  representative_email: string | null;
+  mode: "ALL_INDIVIDUAL" | "SINGLE_MEMBER" | "COMBINED_ONLY" | "MIXED";
+  valid: boolean;
+  status_reason: string;
+  member_ids: string[];
+}
+
+export interface DuplicateEmailWarningDto {
+  email: string;
+  guest_ids: string[];
+  guest_names: string[];
+  message: string;
+}
+
+export interface InvitationReadinessDto {
+  ready: boolean;
+  draft_count: number;
+  blocking_guest_ids: string[];
+  blocking_guests: BlockingGuestDto[];
+  family_issues: FamilyIssueDto[];
+  families: FamilyInvitationSummaryDto[];
+  duplicate_email_warnings: DuplicateEmailWarningDto[];
 }
 
 export interface TableDto {

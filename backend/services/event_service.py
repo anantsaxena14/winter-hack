@@ -24,7 +24,10 @@ from backend.repositories.dynamodb_repo import (
     ValidationError,
 )
 from backend.validators.input_validator import (
+    evaluate_event_invitation_readiness,
+    evaluate_guest_email_requirement,
     export_guests_csv,
+    is_valid_email,
     parse_guests_csv,
     validate_problem_input,
 )
@@ -139,20 +142,116 @@ class EventService:
             "next_cursor": next_cursor,
         }
 
-    def upsert_guest(self, event_id: str, organizer_id: str, payload: dict[str, Any], merge_existing: bool = False) -> tuple[Guest, int]:
+    def get_invitation_readiness(self, event_id: str, organizer_id: str) -> dict[str, Any]:
+        self.store.get_event(event_id, organizer_id=organizer_id)
+        guests = self.store.list_all_guests(event_id)
+        return evaluate_event_invitation_readiness(guests)
+
+    def upsert_guest(
+        self,
+        event_id: str,
+        organizer_id: str,
+        payload: dict[str, Any],
+        merge_existing: bool = False,
+        enforce_email_validation: bool = False,
+        save_as_draft: bool = False,
+    ) -> tuple[Guest, int]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        data = dict(payload)
+        all_guests = self.store.list_all_guests(event_id)
+        existing_map = {g.guest_id: g for g in all_guests}
+        data = {
+            k: v
+            for k, v in payload.items()
+            if k not in {"enforce_email_validation", "save_as_draft"}
+        }
         if merge_existing and data.get("guest_id"):
-            existing = self.store.get_guest(event_id, data["guest_id"])
+            existing = existing_map.get(str(data["guest_id"])) or self.store.get_guest(event_id, data["guest_id"])
             if not existing:
                 raise NotFoundError(f"Guest '{data['guest_id']}' not found.")
             merged = existing.model_dump()
             merged.update(data)
             data = merged
         guest = Guest.model_validate(data)
-        updated_ev = self.store.commit_edit(ev, [guest])
+
+        if enforce_email_validation and not save_as_draft:
+            required, reason = evaluate_guest_email_requirement(guest, all_guests)
+            if required and not is_valid_email(guest.email):
+                raise ValidationError(reason)
+
+        to_commit: list[Guest] = [guest]
+        if guest.is_family_representative and guest.family_id:
+            for other in all_guests:
+                if (
+                    other.guest_id != guest.guest_id
+                    and other.family_id == guest.family_id
+                    and other.is_family_representative
+                ):
+                    other_copy = other.model_copy(update={"is_family_representative": False})
+                    to_commit.append(other_copy)
+
+        updated_ev = self.store.commit_edit(ev, to_commit)
         self._audit(event_id, organizer_id, "UPSERT_GUEST", f"Updated guest {guest.guest_id}", ev.event_version, updated_ev.event_version)
         return guest, updated_ev.event_version
+
+    def set_family_representative(
+        self,
+        event_id: str,
+        organizer_id: str,
+        family_id: str,
+        guest_id: str,
+    ) -> dict[str, Any]:
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        clean_fam = family_id.strip()
+        all_guests = self.store.list_all_guests(event_id)
+        fam_members = [g for g in all_guests if (g.family_id or "").strip() == clean_fam]
+        if not fam_members:
+            raise NotFoundError(f"Family '{clean_fam}' has no guests in this event.")
+
+        target = next((g for g in fam_members if g.guest_id == guest_id), None)
+        if not target:
+            raise ValidationError(f"Guest '{guest_id}' does not belong to family '{clean_fam}'.")
+        if target.rsvp_status == RsvpStatus.CANCELLED:
+            raise ValidationError("Cancelled guests cannot serve as family representative.")
+        if not is_valid_email(target.email):
+            raise ValidationError(
+                f"Guest '{target.name}' needs a valid email address before becoming representative of '{clean_fam}'."
+            )
+
+        modified: list[Guest] = []
+        refreshed_all: list[Guest] = []
+        for g in all_guests:
+            if (g.family_id or "").strip() == clean_fam:
+                if g.guest_id == guest_id:
+                    updated_g = g.model_copy(
+                        update={"is_family_representative": True, "invite_individually": False}
+                    )
+                elif g.is_family_representative:
+                    updated_g = g.model_copy(update={"is_family_representative": False})
+                else:
+                    updated_g = g
+                if updated_g != g:
+                    modified.append(updated_g)
+                refreshed_all.append(updated_g)
+            else:
+                refreshed_all.append(g)
+
+        updated_ev = self.store.commit_edit(ev, modified) if modified else ev
+        if modified:
+            self._audit(
+                event_id,
+                organizer_id,
+                "SET_FAMILY_REPRESENTATIVE",
+                f"Set {target.name} ({target.guest_id}) as representative for family {clean_fam}",
+                ev.event_version,
+                updated_ev.event_version,
+            )
+
+        return {
+            "family_id": clean_fam,
+            "representative_guest_id": target.guest_id,
+            "event_version": updated_ev.event_version,
+            "invitation_readiness": evaluate_event_invitation_readiness(refreshed_all),
+        }
 
     def delete_guest(self, event_id: str, organizer_id: str, guest_id: str) -> int:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)

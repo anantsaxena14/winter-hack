@@ -405,12 +405,28 @@ def handle_api_request(
                             origin=origin,
                         )
                     if method == "POST":
-                        guest, ver = ev_svc.upsert_guest(event_id, organizer_id, _parse_body(event))
-                        return json_response(201, {"guest": guest.model_dump(mode="json"), "event_version": ver}, origin=origin)
+                        body = _parse_body(event)
+                        guest, ver = ev_svc.upsert_guest(
+                            event_id,
+                            organizer_id,
+                            body,
+                            enforce_email_validation=bool(body.get("enforce_email_validation", False)),
+                            save_as_draft=bool(body.get("save_as_draft", False)),
+                        )
+                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
+                        return json_response(
+                            201,
+                            {"guest": guest.model_dump(mode="json"), "event_version": ver, "invitation_readiness": readiness},
+                            origin=origin,
+                        )
                 if len(segments) == 4:
+                    if segments[3] == "readiness" and method == "GET":
+                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
+                        return json_response(200, readiness, origin=origin)
                     if segments[3] == "import" and method == "POST":
                         body = _parse_body(event)
                         res = ev_svc.import_guests_csv(event_id, organizer_id, str(body.get("csv", "")))
+                        res["invitation_readiness"] = ev_svc.get_invitation_readiness(event_id, organizer_id)
                         return json_response(200, res, origin=origin)
                     if segments[3] == "export" and method == "GET":
                         csv_data = ev_svc.export_guests_csv(event_id, organizer_id)
@@ -427,11 +443,37 @@ def handle_api_request(
                     if method == "PATCH":
                         body = _parse_body(event)
                         body["guest_id"] = guest_id
-                        guest, ver = ev_svc.upsert_guest(event_id, organizer_id, body, merge_existing=True)
-                        return json_response(200, {"guest": guest.model_dump(mode="json"), "event_version": ver}, origin=origin)
+                        guest, ver = ev_svc.upsert_guest(
+                            event_id,
+                            organizer_id,
+                            body,
+                            merge_existing=True,
+                            enforce_email_validation=bool(body.get("enforce_email_validation", False)),
+                            save_as_draft=bool(body.get("save_as_draft", False)),
+                        )
+                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
+                        return json_response(
+                            200,
+                            {"guest": guest.model_dump(mode="json"), "event_version": ver, "invitation_readiness": readiness},
+                            origin=origin,
+                        )
                     if method == "DELETE":
                         ver = ev_svc.delete_guest(event_id, organizer_id, guest_id)
-                        return json_response(200, {"deleted": guest_id, "event_version": ver}, origin=origin)
+                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
+                        return json_response(
+                            200,
+                            {"deleted": guest_id, "event_version": ver, "invitation_readiness": readiness},
+                            origin=origin,
+                        )
+
+            if sub == "families" and len(segments) == 5 and segments[4] == "representative" and method == "PATCH":
+                from urllib.parse import unquote
+                fam_id = unquote(segments[3])
+                body = _parse_body(event)
+                res = ev_svc.set_family_representative(
+                    event_id, organizer_id, fam_id, str(body.get("guest_id", "")).strip()
+                )
+                return json_response(200, res, origin=origin)
 
             if sub == "relationships":
                 if len(segments) == 3 and method == "GET":
@@ -542,6 +584,16 @@ def handle_api_request(
             if sub == "invitations" and len(segments) == 4 and segments[3] == "send" and method == "POST":
                 ev = active_store.get_event(event_id, organizer_id=organizer_id)
                 body = _parse_body(event)
+                readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
+                if not readiness["ready"]:
+                    first_issue = (
+                        (readiness["blocking_guests"][0]["reason"] if readiness["blocking_guests"] else None)
+                        or (readiness["family_issues"][0]["reason"] if readiness["family_issues"] else None)
+                        or "Complete all guest and family email requirements before dispatching invitations."
+                    )
+                    raise ValidationError(
+                        f"Cannot dispatch invitations while {readiness['draft_count']} draft/incomplete recipient issue(s) remain: {first_issue}"
+                    )
                 idem_hdr = _get_header(event, "Idempotency-Key") or "default"
                 raw_recipients = body.get("recipients")
                 if not isinstance(raw_recipients, list) or not raw_recipients:

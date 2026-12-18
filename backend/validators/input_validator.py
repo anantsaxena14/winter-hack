@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import csv
 import io
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
 from solver.models import (
     AgeCategory,
@@ -77,7 +79,10 @@ def parse_guests_csv(csv_text: str, max_rows: int = 2000) -> tuple[list[Guest], 
             guest = Guest(
                 guest_id=gid,
                 name=name,
+                email=row.get("email") or None,
                 family_id=row.get("family_id") or None,
+                invite_individually=_parse_bool(row.get("invite_individually")),
+                is_family_representative=_parse_bool(row.get("is_family_representative")),
                 rsvp_status=rsvp,
                 age_category=age,
                 is_elderly=_parse_bool(row.get("is_elderly")),
@@ -102,7 +107,10 @@ def export_guests_csv(guests: list[Guest]) -> str:
     fieldnames = [
         "guest_id",
         "name",
+        "email",
         "family_id",
+        "invite_individually",
+        "is_family_representative",
         "rsvp_status",
         "age_category",
         "is_elderly",
@@ -123,7 +131,10 @@ def export_guests_csv(guests: list[Guest]) -> str:
             {
                 "guest_id": sanitize_csv_cell(g.guest_id),
                 "name": sanitize_csv_cell(g.name),
+                "email": sanitize_csv_cell(g.email),
                 "family_id": sanitize_csv_cell(g.family_id),
+                "invite_individually": str(g.invite_individually).lower(),
+                "is_family_representative": str(g.is_family_representative).lower(),
                 "rsvp_status": g.rsvp_status.value,
                 "age_category": g.age_category.value,
                 "is_elderly": str(g.is_elderly).lower(),
@@ -207,3 +218,203 @@ def validate_problem_input(problem: SolverProblem) -> ValidationReport:
                 )
 
     return report
+
+
+_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def is_valid_email(email: str | None) -> bool:
+    if not email:
+        return False
+    clean = email.strip()
+    if not clean or clean[0] in FORMULA_PREFIXES:
+        return False
+    return bool(_EMAIL_PATTERN.match(clean))
+
+
+def _pick_family_representative(combined_members: list[Guest]) -> Guest | None:
+    """Choose designated valid representative, else first combined member with valid email."""
+    explicit = [m for m in combined_members if m.is_family_representative and is_valid_email(m.email)]
+    if explicit:
+        return explicit[0]
+    with_email = [m for m in combined_members if is_valid_email(m.email)]
+    return with_email[0] if with_email else None
+
+
+def evaluate_guest_email_requirement(candidate: Guest, all_guests: list[Guest]) -> tuple[bool, str]:
+    """Return (email_required, human_readable_reason) for a guest in context of all_guests."""
+    if candidate.rsvp_status == RsvpStatus.CANCELLED:
+        return False, "Cancelled guests do not require an invitation email."
+
+    fam = (candidate.family_id or "").strip()
+    merged = [g for g in all_guests if g.guest_id != candidate.guest_id]
+    active_family = [
+        g for g in merged if g.rsvp_status != RsvpStatus.CANCELLED and (g.family_id or "").strip() == fam
+    ] if fam else []
+
+    if candidate.invite_individually:
+        return True, "Invite Individually is checked, so this guest requires their own email address."
+
+    if not fam:
+        return True, "Guest is not in a family or group, so an email address is required."
+
+    total_in_family = len(active_family) + 1
+    if total_in_family == 1:
+        return True, f"Guest is the only active member of family '{fam}', so an email address is required."
+
+    eligible_other_reps = [
+        m for m in active_family if not m.invite_individually and is_valid_email(m.email)
+    ]
+    explicit_other = next((m for m in eligible_other_reps if m.is_family_representative), None)
+    fallback_other = explicit_other or (eligible_other_reps[0] if eligible_other_reps else None)
+
+    if candidate.is_family_representative:
+        return True, f"Selected as the family representative for '{fam}', so a valid email address is required."
+
+    if fallback_other is not None:
+        return (
+            False,
+            f"Optional — covered by combined family invitation via representative {fallback_other.name} ({fallback_other.email}).",
+        )
+
+    return (
+        True,
+        f"Family '{fam}' has no eligible representative with a valid email yet.",
+    )
+
+
+def evaluate_event_invitation_readiness(guests: list[Guest]) -> dict[str, Any]:
+    """Evaluate email requirements, family representatives, draft status, and duplicate email warnings."""
+    active_guests = [g for g in guests if g.rsvp_status != RsvpStatus.CANCELLED]
+    by_family: dict[str, list[Guest]] = defaultdict(list)
+    email_owners: dict[str, list[Guest]] = defaultdict(list)
+
+    for g in active_guests:
+        if g.family_id:
+            by_family[g.family_id].append(g)
+        if is_valid_email(g.email):
+            email_owners[g.email.strip().lower()].append(g)  # type: ignore[union-attr]
+
+    blocking_guests: list[dict[str, Any]] = []
+    blocking_guest_ids: set[str] = set()
+
+    # Check independent guests, single-member families, and invite_individually members
+    for g in active_guests:
+        fam_size = len(by_family.get(g.family_id, [])) if g.family_id else 0
+        must_have_own = (not g.family_id) or (fam_size == 1) or g.invite_individually
+        if must_have_own and not is_valid_email(g.email):
+            if g.invite_individually:
+                reason = "Invite Individually is enabled, so this guest requires their own valid email address."
+            elif not g.family_id:
+                reason = "Independent guest (no family/group) requires a valid email address."
+            else:
+                reason = f"Single-member family '{g.family_id}' requires a valid email address."
+            blocking_guests.append(
+                {
+                    "guest_id": g.guest_id,
+                    "name": g.name,
+                    "family_id": g.family_id,
+                    "reason": reason,
+                }
+            )
+            blocking_guest_ids.add(g.guest_id)
+
+    families_summary: list[dict[str, Any]] = []
+    family_issues: list[dict[str, Any]] = []
+
+    for fam_id in sorted(by_family.keys()):
+        members = by_family[fam_id]
+        individual_members = [m for m in members if m.invite_individually]
+        combined_members = [m for m in members if not m.invite_individually]
+
+        rep = _pick_family_representative(combined_members)
+        explicit_designated = next((m for m in members if m.is_family_representative), None)
+
+        if len(combined_members) == 0:
+            mode = "ALL_INDIVIDUAL"
+            valid = all(m.guest_id not in blocking_guest_ids for m in members)
+            status_reason = (
+                "All family members are invited individually; no combined representative needed."
+                if valid
+                else "One or more individually invited members are missing a valid email address."
+            )
+        elif len(members) == 1:
+            mode = "SINGLE_MEMBER"
+            valid = members[0].guest_id not in blocking_guest_ids
+            status_reason = (
+                f"Single-member family covered by {members[0].name}."
+                if valid
+                else f"Single-member family '{fam_id}' requires a valid email address."
+            )
+        else:
+            mode = "MIXED" if individual_members else "COMBINED_ONLY"
+            explicit_invalid = (
+                explicit_designated is not None
+                and (explicit_designated.invite_individually or not is_valid_email(explicit_designated.email))
+            )
+            if rep is None:
+                valid = False
+                status_reason = (
+                    f"Family '{fam_id}' has {len(combined_members)} member(s) needing a combined invitation, "
+                    "but no eligible combined member has a valid email address."
+                )
+            elif explicit_invalid and rep is not None:
+                valid = True
+                status_reason = (
+                    f"Combined members covered by {rep.name} ({rep.email}). "
+                    f"Note: previously marked representative {explicit_designated.name} is ineligible."
+                )
+            else:
+                valid = True
+                status_reason = f"Family representative: {rep.name} ({rep.email})."
+
+            if not valid:
+                family_issues.append(
+                    {
+                        "family_id": fam_id,
+                        "reason": status_reason,
+                        "member_ids": [m.guest_id for m in combined_members],
+                    }
+                )
+
+        families_summary.append(
+            {
+                "family_id": fam_id,
+                "total_active": len(members),
+                "individual_count": len(individual_members),
+                "combined_count": len(combined_members),
+                "representative_guest_id": rep.guest_id if rep else None,
+                "representative_name": rep.name if rep else None,
+                "representative_email": rep.email if rep else None,
+                "mode": mode,
+                "valid": valid,
+                "status_reason": status_reason,
+                "member_ids": [m.guest_id for m in members],
+            }
+        )
+
+    duplicate_email_warnings: list[dict[str, Any]] = []
+    for email_lower, owners in sorted(email_owners.items()):
+        if len(owners) > 1:
+            duplicate_email_warnings.append(
+                {
+                    "email": email_lower,
+                    "guest_ids": [o.guest_id for o in owners],
+                    "guest_names": [o.name for o in owners],
+                    "message": (
+                        f"Shared email '{email_lower}' is assigned to {len(owners)} active guests "
+                        f"({', '.join(o.name for o in owners)}). Verify whether they should receive separate or combined invitations."
+                    ),
+                }
+            )
+
+    ready = len(blocking_guests) == 0 and len(family_issues) == 0
+    return {
+        "ready": ready,
+        "draft_count": len(blocking_guests) + len(family_issues),
+        "blocking_guest_ids": sorted(blocking_guest_ids),
+        "blocking_guests": blocking_guests,
+        "family_issues": family_issues,
+        "families": families_summary,
+        "duplicate_email_warnings": duplicate_email_warnings,
+    }

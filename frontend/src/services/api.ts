@@ -4,6 +4,8 @@ import type {
   EventDto,
   EventSummaryDto,
   GuestDto,
+  GuestWritePayload,
+  InvitationReadinessDto,
   OptimizationJobDto,
   PlanMode,
   RelationshipDto,
@@ -95,28 +97,54 @@ export const seatingApi = {
     return all;
   },
 
-  createGuest: (eventId: string, guest: Partial<GuestDto>) =>
-    apiRequest<{ guest: GuestDto; event_version: number }>(`/events/${eventId}/guests`, {
-      method: "POST",
-      body: JSON.stringify(guest),
-    }),
+  createGuest: (eventId: string, guest: GuestWritePayload) =>
+    apiRequest<{ guest: GuestDto; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
+      `/events/${eventId}/guests`,
+      {
+        method: "POST",
+        body: JSON.stringify(guest),
+      }
+    ),
 
-  patchGuest: (eventId: string, guestId: string, patch: Partial<GuestDto>) =>
-    apiRequest<{ guest: GuestDto; event_version: number }>(`/events/${eventId}/guests/${guestId}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
+  patchGuest: (eventId: string, guestId: string, patch: GuestWritePayload) =>
+    apiRequest<{ guest: GuestDto; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
+      `/events/${eventId}/guests/${guestId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }
+    ),
 
   deleteGuest: (eventId: string, guestId: string) =>
-    apiRequest<{ deleted: string; event_version: number }>(`/events/${eventId}/guests/${guestId}`, {
-      method: "DELETE",
+    apiRequest<{ deleted: string; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
+      `/events/${eventId}/guests/${guestId}`,
+      {
+        method: "DELETE",
+      }
+    ),
+
+  getGuestReadiness: (eventId: string) =>
+    apiRequest<InvitationReadinessDto>(`/events/${eventId}/guests/readiness`),
+
+  setFamilyRepresentative: (eventId: string, familyId: string, guestId: string) =>
+    apiRequest<{
+      family_id: string;
+      representative_guest_id: string;
+      event_version: number;
+      invitation_readiness: InvitationReadinessDto;
+    }>(`/events/${eventId}/families/${encodeURIComponent(familyId)}/representative`, {
+      method: "PATCH",
+      body: JSON.stringify({ guest_id: guestId }),
     }),
 
   importGuestsCsv: (eventId: string, csv: string) =>
-    apiRequest<{ imported_count: number; event_version: number }>(`/events/${eventId}/guests/import`, {
-      method: "POST",
-      body: JSON.stringify({ csv }),
-    }),
+    apiRequest<{ imported_count: number; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
+      `/events/${eventId}/guests/import`,
+      {
+        method: "POST",
+        body: JSON.stringify({ csv }),
+      }
+    ),
 
   exportGuestsCsv: (eventId: string) =>
     apiRequest<string>(`/events/${eventId}/guests/export`),

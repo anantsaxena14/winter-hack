@@ -11,12 +11,12 @@
 
 ## Overall Implementation Progress
 
-`[███████████████░░░░░] 77%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phase A [2%] complete · Phases B–G Enhancements Pending [20%] · Phase 11 Submission Pending [3%])*
+`[████████████████░░░░] 81%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phase A [2%] + Phase B [4%] complete · Phases C–G Enhancements Pending [16%] · Phase 11 Submission Pending [3%])*
 
-- **Current Phase:** Phase A — Dashboard Empty State and UI Cleanup *(Complete)*
-- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%) — **Total Completed: 77%**
-- **Pending Phases:** Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%), Phase G (3%), Phase 11 (3%)
-- **Next Action:** Obtain user approval to start **Phase B — Guest Attributes, Family Representatives and Validation (4%)**
+- **Current Phase:** Phase B — Guest Attributes, Family Representatives and Validation *(Complete)*
+- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%) — **Total Completed: 81%**
+- **Pending Phases:** Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%), Phase G (3%), Phase 11 (3%)
+- **Next Action:** Obtain user approval to start **Phase C — Finalized Seating Plan Lifecycle and Deletion (3%)**
 
 ---
 
@@ -126,10 +126,10 @@
 - [x] Remove the header `Skeletons` toggle button (`AppShell.tsx`) and `showSkeletons` demo state (`App.tsx` + pages)
 - [x] Ensure async buttons use inline spinner, contextual text, disabled state, and duplicate-click guards (`Primitives.tsx` `Button`)
 
-### [ ] Phase B — Guest Attributes, Family Representatives and Validation (4%)
-- [ ] Add `invite_individually` and family representative support to `Guest` / `Event` domain models, DynamoDB persistence, and CSV import/export
-- [ ] Implement email validation rules (single guest, single-member family, `invite_individually`, multi-member family representative fallback, shared email duplicate warnings, draft save vs dispatch readiness)
-- [ ] Update `GuestsPage` add/edit forms, guest table/details UI, and inline validation feedback with automatic revalidation on family/guest changes
+### [x] Phase B — Guest Attributes, Family Representatives and Validation (4%)
+- [x] Add `invite_individually` and `is_family_representative` (plus normalized `email` syntax & formula validation) to `Guest` (`solver/models.py`), DynamoDB serialization, and CSV import/export
+- [x] Implement email validation rules (`evaluate_guest_email_requirement`, `evaluate_event_invitation_readiness`) covering single guests, single-member families, `invite_individually`, multi-member family representatives, shared-email duplicate warnings, and draft vs dispatch-blocking gates
+- [x] Add `GET /events/{id}/guests/readiness`, `PATCH /events/{id}/families/{fam}/representative`, and unified Add/Edit Guest modal + Family Representatives panel in `GuestsPage` (`frontend/src/pages/GuestsPage.tsx`)
 
 ### [ ] Phase C — Finalized Seating Plan Lifecycle and Deletion (3%)
 - [ ] Add deterministic seating-input fingerprint tracking (`seating_fingerprint`) so non-seating edits (emails, templates, invite flags) do not mark seating stale
@@ -189,6 +189,7 @@
 | Phase 10C | Frontend TypeScript, Vite build, `npm audit`, and full `pytest` suite | `npm run typecheck && npm run build && npm audit` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2068 modules (`4.81s`); 0 npm vulnerabilities; 61 passed in 8.85s** |
 | Phase 10D | Local browser E2E (`127.0.0.1:5173`) + Live AWS E2E (`Firebase -> API GW -> Authorizer -> Secrets Manager -> SFN -> DynamoDB -> SES`) + final `pytest` | `verify_aws_firebase_e2e.py` & `.\.venv\Scripts\pytest.exe -v` | **Live AWS `OPTIMAL` `0` violations, `403 ONBOARDING_REQUIRED` verified, SES `ACCEPTED_BY_SES` verified, `61 passed in 17.25s`** |
 | Phase A | Frontend `typecheck` + `build` & full `pytest` suite (incl. Dashboard state & cleanup tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2068 modules (`3.66s`); 64 passed in 12.44s** |
+| Phase B | Frontend `typecheck` + `build` & full `pytest` suite (incl. email/family readiness & CSV tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2069 modules (`3.23s`); 67 passed in 8.71s** |
 
 ---
 

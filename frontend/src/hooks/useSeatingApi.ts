@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { seatingApi } from "@/services/api";
-import type { GuestDto, JobStatus, PlanMode, RelationshipDto, TableDto } from "@/types/api";
+import type { GuestDto, GuestWritePayload, JobStatus, PlanMode, RelationshipDto, TableDto } from "@/types/api";
 
 const ACTIVE_JOB_STATUSES = new Set<JobStatus>([
   "QUEUED",
@@ -30,6 +30,14 @@ export function useGuests(eventId: string | null) {
   return useQuery({
     queryKey: ["guests", eventId],
     queryFn: () => seatingApi.listAllGuests(eventId!),
+    enabled: Boolean(eventId),
+  });
+}
+
+export function useGuestReadiness(eventId: string | null) {
+  return useQuery({
+    queryKey: ["guest-readiness", eventId],
+    queryFn: () => seatingApi.getGuestReadiness(eventId!),
     enabled: Boolean(eventId),
   });
 }
@@ -72,7 +80,7 @@ export function useOptimizationJob(jobId: string | null) {
   });
 }
 
-type Resource = "guests" | "tables" | "relationships" | "plans";
+type Resource = "guests" | "guest-readiness" | "tables" | "relationships" | "plans";
 
 export function useInvalidateEvent(eventId: string | null, ...resources: Resource[]) {
   const qc = useQueryClient();
@@ -111,14 +119,14 @@ export function useAcceptPlan(eventId: string | null) {
 export function useGuestMutations(eventId: string | null) {
   const qc = useQueryClient();
   const key = ["guests", eventId];
-  const invalidate = useInvalidateEvent(eventId, "guests", "relationships");
+  const invalidate = useInvalidateEvent(eventId, "guests", "guest-readiness", "relationships");
   return {
     createGuest: useMutation({
-      mutationFn: (guest: Partial<GuestDto>) => seatingApi.createGuest(eventId!, guest),
+      mutationFn: (guest: GuestWritePayload) => seatingApi.createGuest(eventId!, guest),
       onSuccess: invalidate,
     }),
     patchGuest: useMutation({
-      mutationFn: ({ guestId, patch }: { guestId: string; patch: Partial<GuestDto> }) =>
+      mutationFn: ({ guestId, patch }: { guestId: string; patch: GuestWritePayload }) =>
         seatingApi.patchGuest(eventId!, guestId, patch),
       onMutate: async ({ guestId, patch }) => {
         await qc.cancelQueries({ queryKey: key });
@@ -136,6 +144,11 @@ export function useGuestMutations(eventId: string | null) {
     }),
     deleteGuest: useMutation({
       mutationFn: (guestId: string) => seatingApi.deleteGuest(eventId!, guestId),
+      onSuccess: invalidate,
+    }),
+    setFamilyRepresentative: useMutation({
+      mutationFn: ({ familyId, guestId }: { familyId: string; guestId: string }) =>
+        seatingApi.setFamilyRepresentative(eventId!, familyId, guestId),
       onSuccess: invalidate,
     }),
     importCsv: useMutation({
