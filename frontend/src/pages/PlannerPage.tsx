@@ -445,8 +445,12 @@ export function PlannerPage({
 
             <div className="relative flex-1 h-[560px] overflow-auto bg-[var(--color-canvas)] p-6">
               <div
-                className="relative min-w-[1060px] min-h-[920px] origin-top-left transition-transform duration-150"
-                style={{ transform: `scale(${zoom})` }}
+                className="relative origin-top-left transition-transform duration-150"
+                style={{
+                  width: `${Math.max(1060, ...tables.map((t) => t.x + 140))}px`,
+                  height: `${Math.max(920, ...tables.map((t) => t.y + 160))}px`,
+                  transform: `scale(${zoom})`,
+                }}
               >
                 <div className="mx-auto w-72 py-1.5 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-center text-xs font-medium text-[var(--color-text-secondary)]">
                   Mandap &amp; Stage (Warm Indoor Zone)
