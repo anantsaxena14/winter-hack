@@ -127,6 +127,18 @@ class DynamoEventStore:
 
     # --- Event ---
 
+    def delete_event_subtree(self, event_id: str) -> None:
+        with self._lock:
+            self.events.pop(event_id, None)
+            self.guests.pop(event_id, None)
+            self.relationships.pop(event_id, None)
+            self.tables.pop(event_id, None)
+            self.constraints.pop(event_id, None)
+            self.plans.pop(event_id, None)
+            self.audits.pop(event_id, None)
+            self.invitations.pop(event_id, None)
+            self._versions.pop(event_id, None)
+
     def create_event(self, event: Event) -> Event:
         item = serialize_event(event)
         try:
@@ -152,6 +164,21 @@ class DynamoEventStore:
         if organizer_id is not None and ev.organizer_id != organizer_id:
             raise ForbiddenError("You do not have permission to access this event.")
         return ev
+
+    def delete_event(self, event_id: str) -> None:
+        with_backoff(lambda: self.table.delete_item(Key=event_key(event_id)))
+
+    def delete_event_subtree(self, event_id: str) -> None:
+        """Remove all items strictly under PK = EVENT#<event_id> (for demo reset only)."""
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}"),
+            ProjectionExpression="PK, SK",
+        )
+        if not items:
+            return
+        with self.table.batch_writer() as batch:
+            for item in items:
+                batch.delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
 
     def list_events_by_organizer(self, organizer_id: str, limit: int = 50) -> list[Event]:
         items, _ = self._query_page(
@@ -675,6 +702,18 @@ class InMemoryEventStore:
         self.organizers: dict[str, Organizer] = {}
         self.email_idempotency: dict[str, dict[str, Any]] = {}
         self.rate_limits: dict[tuple[str, str, int], int] = {}
+
+    def delete_event_subtree(self, event_id: str) -> None:
+        with self._lock:
+            self.events.pop(event_id, None)
+            self.guests.pop(event_id, None)
+            self.relationships.pop(event_id, None)
+            self.tables.pop(event_id, None)
+            self.constraints.pop(event_id, None)
+            self.plans.pop(event_id, None)
+            self.audits.pop(event_id, None)
+            self.invitations.pop(event_id, None)
+            self._versions.pop(event_id, None)
 
     def create_event(self, event: Event) -> Event:
         if event.event_id in self.events:

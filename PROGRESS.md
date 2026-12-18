@@ -11,12 +11,13 @@
 
 ## Overall Implementation Progress
 
-`[██████████████████░░] 91%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phases A–E [16%] complete · Phases F–G Enhancements Pending [6%] · Phase 11 Submission Pending [3%])*
+`[███████████████████░] 94%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phases A–F [19%] complete · Phase G Integration/Deploy Pending [3%] · Phase 11 Submission Pending [3%])*
 
-- **Current Phase:** Phase E — Amazon SES Invitation Dispatch and Tracking *(Complete)*
-- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%) — **Total Completed: 91%**
-- **Pending Phases:** Phase F (3%), Phase G (3%), Phase 11 (3%)
-- **Next Action:** Obtain user approval to start **Phase F — Demo Account and Sample Event Seeding (3%)**
+- **Current Phase:** Phase F — Demo Account and Sample Event Seeding *(Complete; live AWS seed requires `aws login --profile komal` refresh)*
+- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%) — **Total Completed: 94%**
+- **Pending Phases:** Phase G (3%), Phase 11 (3%)
+- **Blocked Tasks:** AWS CLI profile `komal` browser session expired (`LoginRefreshRequired`) — run `aws login --profile komal --region ap-southeast-2` before live demo seeding (`seed_demo.py --mode aws`) and Phase G AWS deployment
+- **Next Action:** Re-authenticate `komal` profile if deploying live now, and obtain approval to start **Phase G — Integration Testing, Security Checks and Deployment (3%)**
 
 ---
 
@@ -147,9 +148,10 @@
 - [x] Enforce finalized-plan, readiness, demo-account protection, and explicit confirmation gates (`confirm_dispatch=true`) before sending via Amazon SES (with MIME attachment/inline card support)
 - [x] Persist versioned `InvitationRecord` history (`INVITE#<plan_version>#<target_key>`) in DynamoDB, compute 7-metric stats (explicitly separating `accepted_by_ses` from `confirmed_deliveries`), deduplicate repeat sends, support `RETRY_FAILED`, and detect/update only affected recipients (`AFFECTED_ONLY`) after seating changes
 
-### [ ] Phase F — Demo Account and Sample Event Seeding (3%)
-- [ ] Create idempotent admin seed/reset script provisioning dedicated Firebase demo organizer (`A Winter Wedding`: ~400 guests, 42 tables, realistic mixed individual/family invites, pre-generated draft plan, reproducible late-RSVP scenario) without weakening Google-only registration or leaking credentials
-- [ ] Verify demo data isolation, synthetic email dispatch guardrails, and secure credential delivery
+### [x] Phase F — Demo Account and Sample Event Seeding (3%)
+- [x] Create idempotent admin seed/reset service (`backend/services/demo_seed.py`) and CLI (`scripts/seed_demo.py`) provisioning dedicated Firebase + DynamoDB demo organizer + isolated `A Winter Wedding` (`420` guests / `42` tables, mixed individual/family invites, pre-generated CP-SAT draft Plan v1, reproducible pending family `FAM-LATE-01`)
+- [x] Enforce strict tenant isolation (`ForbiddenError`), `is_demo` live SES dispatch block, zero hardcoded credentials in repo/frontend, and full unit tests (`test_phase_f_demo_seed.py`: `74 passed in 10.94s`)
+- [ ] Run `scripts/seed_demo.py --mode aws --profile komal` against live AWS once `aws login --profile komal --region ap-southeast-2` session is refreshed
 
 ### [ ] Phase G — Integration Testing, Security Checks and Deployment (3%)
 - [ ] Execute all 25 required enhancement test scenarios across frontend, backend, solver, and AWS/SES
@@ -193,6 +195,7 @@
 | Phase C | Frontend `typecheck` + `build` & full `pytest` suite (incl. finalized lock, fingerprint & plan archival tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2069 modules (`3.44s`); 69 passed in 8.86s** |
 | Phase D | Frontend `typecheck` + `build`, `sam validate --lint` & full `pytest` suite (incl. privacy filter, magic-byte S3 template & MIME test-send) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.23s`); 71 passed in 8.60s** |
 | Phase E | Frontend `typecheck` + `build` & full `pytest` suite (incl. batch dispatch, dedup, SES failure retry & delta update tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.13s`); 72 passed in 8.24s** |
+| Phase F | Full `pytest` suite (incl. demo seed idempotency, isolation & credential hygiene) + `seed_demo.py --mode local` | `.\.venv\Scripts\pytest.exe -v` & `python scripts/seed_demo.py --mode local --reset` | **74 passed in 10.94s; `A Winter Wedding` (`420` guests, `42` tables, `400` seated draft v1)** |
 
 ---
 

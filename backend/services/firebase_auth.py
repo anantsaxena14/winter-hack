@@ -144,3 +144,57 @@ class FirebaseAuthService:
 
         app = self._get_app()
         auth.update_user(uid, email_verified=True, app=app)
+
+    def upsert_demo_user(
+        self,
+        *,
+        email: str,
+        password: str,
+        display_name: str = "Hackathon Judge Demo",
+        preferred_uid: str = "demo-judge-winter-wedding",
+    ) -> VerifiedFirebaseUser:
+        """Provision or update an isolated password-verified Firebase demo account cleanly."""
+        from firebase_admin import auth
+
+        app = self._get_app()
+        clean_email = email.strip().lower()
+        try:
+            existing = auth.get_user_by_email(clean_email, app=app)
+            updated = auth.update_user(
+                existing.uid,
+                password=password,
+                display_name=display_name,
+                email_verified=True,
+                disabled=False,
+                app=app,
+            )
+        except auth.UserNotFoundError:
+            try:
+                updated = auth.create_user(
+                    uid=preferred_uid,
+                    email=clean_email,
+                    password=password,
+                    display_name=display_name,
+                    email_verified=True,
+                    app=app,
+                )
+            except auth.UidAlreadyExistsError:
+                updated = auth.update_user(
+                    preferred_uid,
+                    email=clean_email,
+                    password=password,
+                    display_name=display_name,
+                    email_verified=True,
+                    disabled=False,
+                    app=app,
+                )
+
+        return VerifiedFirebaseUser(
+            uid=updated.uid,
+            email=clean_email,
+            email_verified=True,
+            display_name=display_name,
+            photo_url=None,
+            sign_in_provider="password",
+            providers=["password"],
+        )
