@@ -156,7 +156,7 @@
 ### [x] Phase G — Integration Testing, Security Checks and Deployment (3%)
 - [x] Execute all 25 required Section 11 enhancement test scenarios across frontend, backend, solver, and SES stubs (`tests/integration/test_phase_g_verification_matrix.py` + `tests/unit/test_phase_[a-f]*.py`)
 - [x] Run `pytest` (`76 passed in 13.67s`), `npm run typecheck && npm run build` (`0` errors, `2070` modules), `npm audit` (`0` vulnerabilities), `pip check` (`0` broken reqs), and `sam validate --lint` (Valid)
-- [x] Patch `infrastructure/template.yaml` IAM policies (`ses:SendRawEmail` on `ApiFunctionRole` and `WorkflowPersistFunctionRole`) so SESv2 MIME attachment emails succeed in live AWS, deploy `shaadi-seating-dev` (`UPDATE_COMPLETE`, `SES_SENDER_NAME="Shaadi Seating Solver"`), deploy Amplify frontend (`jobId: 6`, `SUCCEED`), verify live E2E (`verify_aws_firebase_e2e.py` Steps 1–11 incl. live `S3 -> SES ACCEPTED_BY_SES`), and verify seeded judge demo API responses
+- [x] Patch `infrastructure/template.yaml` IAM policies (`ses:SendRawEmail` on `ApiFunctionRole` and `WorkflowPersistFunctionRole`) so SESv2 MIME attachment emails succeed in live AWS, deploy `shaadi-seating-dev` (`UPDATE_COMPLETE`, `SES_SENDER_NAME="Shaadi Seating Solver"`), deploy Amplify frontend (`jobId: 7`, `SUCCEED`, verified live in browser with `0` console errors and `A Winter Wedding` dashboard loaded), verify live E2E (`verify_aws_firebase_e2e.py` Steps 1–11 incl. live `S3 -> SES ACCEPTED_BY_SES`), and verify seeded judge demo API responses
 
 ### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
 
@@ -196,7 +196,7 @@
 | Phase D | Frontend `typecheck` + `build`, `sam validate --lint` & full `pytest` suite (incl. privacy filter, magic-byte S3 template & MIME test-send) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.23s`); 71 passed in 8.60s** |
 | Phase E | Frontend `typecheck` + `build` & full `pytest` suite (incl. batch dispatch, dedup, SES failure retry & delta update tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.13s`); 72 passed in 8.24s** |
 | Phase F | Full `pytest` suite (incl. demo seed idempotency, isolation & credential hygiene) + `seed_demo.py --mode local` | `.\.venv\Scripts\pytest.exe -v` & `python scripts/seed_demo.py --mode local --reset` | **74 passed in 10.94s; `A Winter Wedding` (`420` guests, `42` tables, `400` seated draft v1)** |
-| Phase G | Full 76-test `pytest` suite + frontend build + `pip check` + `npm audit` + `sam validate --lint` + Live AWS E2E + Amplify `jobId: 6` + Demo Judge AWS Seed | `.\.venv\Scripts\pytest.exe -v`, `sam deploy`, `verify_aws_firebase_e2e.py`, `seed_demo.py --mode aws` | **76 passed in 13.67s; `2070` modules (`3.21s`); `0` npm/pip issues; Valid SAM template; Live `shaadi-seating-dev` & Amplify `SUCCEED`; E2E Steps 1–11 passed (`OPTIMAL`, `ACCEPTED_BY_SES`)** |
+| Phase G | Full 76-test `pytest` suite + frontend build + `pip check` + `npm audit` + `sam validate --lint` + Live AWS E2E + Amplify `jobId: 7` + Demo Judge AWS Seed | `.\.venv\Scripts\pytest.exe -v`, `sam deploy`, `verify_aws_firebase_e2e.py`, `seed_demo.py --mode aws` | **76 passed in 13.67s; `2070` modules (`3.21s`); `0` npm/pip issues; Valid SAM template; Live `shaadi-seating-dev` & Amplify `jobId: 7` `SUCCEED` (`0` console errors); E2E Steps 1–11 passed (`OPTIMAL`, `ACCEPTED_BY_SES`)** |
 
 ---
 
@@ -214,6 +214,6 @@
 ## Known Limitations
 
 - **Docker not installed locally:** Solved cleanly via cross-platform Linux `manylinux` wheel flags in `infrastructure/package_function.py` and `scripts/build_sam_artifacts.py` (`ortools` + `pydantic` fit within AWS Lambda's `250 MB` limit).
-- **Amplify manual deployment vs Git CI/CD:** Frontend is deployed via Amplify manual zip upload (`jobId: 6`, `SUCCEED`) with `VITE_*` env vars configured for `btms-88ec2` and API Gateway `dev`; connecting GitHub OAuth in Amplify Console enables automatic git-push rebuilds.
+- **Amplify manual deployment vs Git CI/CD:** Frontend is deployed via Amplify manual zip upload (`jobId: 7`, `SUCCEED`, POSIX permissions preserved so `/assets/*` bundles serve cleanly) with `VITE_*` env vars configured for `btms-88ec2` and API Gateway `dev`; connecting GitHub OAuth in Amplify Console enables automatic git-push rebuilds.
 - **AWS Budget:** Budget alert setup on account `136725693644` should be confirmed by the account owner (`komal`) in AWS Billing & Cost Management.
 - **Git remote push:** Authorized to commit and push to `origin/main` after each completed phase.
