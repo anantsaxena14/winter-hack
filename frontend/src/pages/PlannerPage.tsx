@@ -25,6 +25,7 @@ import {
   GitCompareArrows,
   GripVertical,
   HeartHandshake,
+  LayoutGrid,
   Lock,
   Minus,
   Plus,
@@ -261,6 +262,39 @@ export function PlannerPage({
     },
   });
 
+  const arrangeMut = useMutation({
+    mutationFn: async () => {
+      if (!eventId) return 0;
+      const ordered = [...tables].sort((a, b) =>
+        a.table_id.localeCompare(b.table_id, undefined, { numeric: true })
+      );
+      let moved = 0;
+      for (let idx = 0; idx < ordered.length; idx++) {
+        const t = ordered[idx];
+        const targetX = 100 + (idx % 7) * 140;
+        const targetY = 125 + Math.floor(idx / 7) * 145;
+        if (Math.round(t.x) !== targetX || Math.round(t.y) !== targetY) {
+          await seatingApi.patchTable(eventId, t.table_id, { x: targetX, y: targetY });
+          moved += 1;
+        }
+      }
+      return moved;
+    },
+    onSuccess: (moved) => {
+      qc.invalidateQueries({ queryKey: ["tables", eventId] });
+      setMoveFeedback({
+        type: "success",
+        text:
+          moved > 0
+            ? `Arranged ${moved} table(s) neatly onto the 7-column venue grid.`
+            : "All tables are already cleanly aligned on the venue grid.",
+      });
+    },
+    onError: (err: Error) => {
+      setMoveFeedback({ type: "error", text: err.message });
+    },
+  });
+
   const visibleTables = useMemo(() => {
     if (zoneFilter === "ALL") return tables;
     return tables.filter((t) => t.zone === zoneFilter);
@@ -408,7 +442,18 @@ export function PlannerPage({
             ))}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 flex-wrap">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<LayoutGrid className="w-3.5 h-3.5" />}
+              loading={arrangeMut.isPending}
+              loadingText="Arranging..."
+              disabled={tables.length === 0}
+              onClick={() => arrangeMut.mutate()}
+            >
+              Auto-Arrange Grid
+            </Button>
             <Button
               variant="secondary"
               size="sm"
