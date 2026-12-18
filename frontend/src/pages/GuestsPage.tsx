@@ -20,11 +20,9 @@ import type { GuestDto, RsvpStatus } from "@/types/api";
 export function GuestsPage({
   eventId,
   zones,
-  showSkeletons,
 }: {
   eventId: string | null;
   zones: string[];
-  showSkeletons: boolean;
 }) {
   const { data: guests = [], isLoading } = useGuests(eventId);
   const { createGuest, patchGuest, deleteGuest, importCsv } = useGuestMutations(eventId);
@@ -81,7 +79,7 @@ export function GuestsPage({
 
   const handleAddGuest = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || createGuest.isPending) return;
     const guestId = `G-${Date.now().toString(36).toUpperCase()}`;
     createGuest.mutate(
       {
@@ -111,7 +109,15 @@ export function GuestsPage({
     );
   };
 
-  if (showSkeletons || isLoading) {
+  if (!eventId) {
+    return (
+      <Card className="text-sm text-[var(--color-text-secondary)]">
+        Create or select a wedding event first to manage guests.
+      </Card>
+    );
+  }
+
+  if (isLoading) {
     return (
       <div className="space-y-6">
         <SectionHeader title="Guest List" subtitle="Manage RSVPs, accessibility needs, and seat locks." />
@@ -358,8 +364,8 @@ export function GuestsPage({
             <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={createGuest.isPending}>
-              {createGuest.isPending ? "Saving..." : "Save Guest"}
+            <Button type="submit" loading={createGuest.isPending} loadingText="Saving guest...">
+              Save Guest
             </Button>
           </div>
         </form>
@@ -385,7 +391,9 @@ export function GuestsPage({
               Cancel
             </Button>
             <Button
-              disabled={!csvText.trim() || importCsv.isPending}
+              disabled={!csvText.trim()}
+              loading={importCsv.isPending}
+              loadingText="Importing CSV..."
               onClick={() =>
                 importCsv.mutate(csvText, {
                   onSuccess: () => {
@@ -395,7 +403,7 @@ export function GuestsPage({
                 })
               }
             >
-              {importCsv.isPending ? "Importing..." : "Import CSV"}
+              Import CSV
             </Button>
           </div>
         </div>

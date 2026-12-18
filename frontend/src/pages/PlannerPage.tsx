@@ -188,12 +188,10 @@ export function PlannerPage({
   eventId,
   zones,
   activePlan,
-  showSkeletons,
 }: {
   eventId: string | null;
   zones: string[];
   activePlan: SeatingPlanDto | null;
-  showSkeletons: boolean;
 }) {
   const qc = useQueryClient();
   const { data: guests = [], isLoading: loadingGuests } = useGuests(eventId);
@@ -309,7 +307,15 @@ export function PlannerPage({
     moveMut.mutate({ guestId: guest.guest_id, targetTableId: targetTable.table_id });
   };
 
-  if (showSkeletons || loadingGuests || loadingTables) {
+  if (!eventId) {
+    return (
+      <Card className="text-sm text-[var(--color-text-secondary)]">
+        Create or select a wedding event first to open the interactive seating planner.
+      </Card>
+    );
+  }
+
+  if (loadingGuests || loadingTables) {
     return (
       <div className="space-y-6">
         <SectionHeader title="Interactive Seating Planner" subtitle="Loading venue floorplan and guests..." />

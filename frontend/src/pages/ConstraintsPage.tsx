@@ -52,10 +52,14 @@ export function ConstraintsPage({ event }: { event: EventDto | undefined }) {
             <Button
               variant="secondary"
               icon={<Save className="w-4 h-4" />}
-              disabled={!event || !weights || saveWeightsMut.isPending}
-              onClick={() => saveWeightsMut.mutate()}
+              disabled={!event || !weights}
+              loading={saveWeightsMut.isPending}
+              loadingText="Saving weights..."
+              onClick={() => {
+                if (!saveWeightsMut.isPending) saveWeightsMut.mutate();
+              }}
             >
-              {saveWeightsMut.isPending ? "Saving..." : "Save Weights"}
+              Save Weights
             </Button>
             <Button icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)} disabled={!event}>
               Add Relationship Rule
@@ -201,7 +205,9 @@ export function ConstraintsPage({ event }: { event: EventDto | undefined }) {
           ) : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={createRelationship.isPending}>Save Rule</Button>
+            <Button type="submit" loading={createRelationship.isPending} loadingText="Saving rule...">
+              Save Rule
+            </Button>
           </div>
         </form>
       </Modal>

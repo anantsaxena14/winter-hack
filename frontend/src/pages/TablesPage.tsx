@@ -9,12 +9,10 @@ export function TablesPage({
   eventId,
   zones,
   activePlan,
-  showSkeletons,
 }: {
   eventId: string | null;
   zones: string[];
   activePlan: SeatingPlanDto | null;
-  showSkeletons: boolean;
 }) {
   const { data: tables = [], isLoading } = useTables(eventId);
   const { createTable, patchTable, deleteTable } = useTableMutations(eventId);
@@ -36,7 +34,7 @@ export function TablesPage({
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || createTable.isPending) return;
     const idx = tables.length + 1;
     createTable.mutate(
       {
@@ -59,7 +57,15 @@ export function TablesPage({
     );
   };
 
-  if (showSkeletons || isLoading) {
+  if (!eventId) {
+    return (
+      <Card className="text-sm text-[var(--color-text-secondary)]">
+        Create or select a wedding event first to configure tables and seating zones.
+      </Card>
+    );
+  }
+
+  if (isLoading) {
     return (
       <div className="space-y-6">
         <SectionHeader title="Tables & Venue Zones" subtitle="Configure capacities, warmth, and accessibility." />
@@ -211,8 +217,8 @@ export function TablesPage({
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setAddOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={createTable.isPending}>
-              {createTable.isPending ? "Saving..." : "Save Table"}
+            <Button type="submit" loading={createTable.isPending} loadingText="Saving table...">
+              Save Table
             </Button>
           </div>
         </form>

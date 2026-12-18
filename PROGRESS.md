@@ -11,12 +11,12 @@
 
 ## Overall Implementation Progress
 
-`[███████████████████░] 97%` *(Phases 0–9 Core Platform: 77% + Phase 10A: 3% + Phase 10B: 6% + Phase 10C: 6% + Phase 10D: 5%)*
+`[███████████████░░░░░] 77%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phase A [2%] complete · Phases B–G Enhancements Pending [20%] · Phase 11 Submission Pending [3%])*
 
-- **Current Phase:** Phase 10D — Local Verification, AWS Redeployment & Live E2E Validation *(Complete)*
-- **Completed Phases:** Phase 0 (3%), Phase 1 (4%), Phase 2 (6%), Phase 3 (7%), Phase 4 (15%), Phase 5 (8%), Phase 6 (10%), Phase 7 (10%), Phase 8 (8%), Phase 9 (6%), Phase 10A (3%), Phase 10B (6%), Phase 10C (6%), Phase 10D (5%)
-- **Pending Phases:** Phase 11 (3%)
-- **Next Action:** Obtain user approval to start **Phase 11 — Documentation and Hackathon Submission**
+- **Current Phase:** Phase A — Dashboard Empty State and UI Cleanup *(Complete)*
+- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%) — **Total Completed: 77%**
+- **Pending Phases:** Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%), Phase G (3%), Phase 11 (3%)
+- **Next Action:** Obtain user approval to start **Phase B — Guest Attributes, Family Representatives and Validation (4%)**
 
 ---
 
@@ -119,6 +119,43 @@
 - [x] Fix API Gateway Lambda Authorizer invoke permission (`FirebaseAuthorizerInvokePermission`) & DynamoDB `begins_with(#s, :fail)` syntax, then deploy SAM (`shaadi-seating-dev`) and Amplify (`jobId: 4`, `SUCCEED`)
 - [x] Execute live AWS E2E validation (`GET /health 200`, `401` unauth, `/auth/forgot-password 200`, password-only `403 ONBOARDING_REQUIRED`, Google onboarding `200`, Step Functions CP-SAT `OPTIMAL` `0` violations, live Lambda -> SES `ACCEPTED_BY_SES`, CloudWatch log streams verified)
 - [x] Pass full `pytest` suite (`61 passed in 17.25s`) and `tsc --noEmit` (`0` errors) and push cleanly to GitHub `origin/main`
+
+### [x] Phase A — Dashboard Empty State and UI Cleanup (2%)
+- [x] Distinguish Loading, Empty, Success, and Error (with retry) states on `DashboardPage`
+- [x] Build calm personalized welcome screen for users with zero events (`Create Your First Event` CTA + 4-step workflow guide)
+- [x] Remove the header `Skeletons` toggle button (`AppShell.tsx`) and `showSkeletons` demo state (`App.tsx` + pages)
+- [x] Ensure async buttons use inline spinner, contextual text, disabled state, and duplicate-click guards (`Primitives.tsx` `Button`)
+
+### [ ] Phase B — Guest Attributes, Family Representatives and Validation (4%)
+- [ ] Add `invite_individually` and family representative support to `Guest` / `Event` domain models, DynamoDB persistence, and CSV import/export
+- [ ] Implement email validation rules (single guest, single-member family, `invite_individually`, multi-member family representative fallback, shared email duplicate warnings, draft save vs dispatch readiness)
+- [ ] Update `GuestsPage` add/edit forms, guest table/details UI, and inline validation feedback with automatic revalidation on family/guest changes
+
+### [ ] Phase C — Finalized Seating Plan Lifecycle and Deletion (3%)
+- [ ] Add deterministic seating-input fingerprint tracking (`seating_fingerprint`) so non-seating edits (emails, templates, invite flags) do not mark seating stale
+- [ ] Lock `Generate Seating Plan` on frontend (`AppShell`, `DashboardPage`, `ResultsPage`) and reject redundant generation on backend (`OptimizationService`) when finalized plan matches current seating inputs
+- [ ] Surface configuration-changed notification + incremental `Update / Reoptimize Seating` action while keeping finalized plan active until approved
+- [ ] Implement soft-delete / archival of latest seating plan from `EventsPage` with confirmation dialog, sent-invitation warning, preserved audit/invitation history, and restored `Generate Seating Plan` CTA
+
+### [ ] Phase D — Invitation Templates and Preview (3%)
+- [ ] Build responsive HTML + plain-text Default Wedding Invitation template populated dynamically from finalized seating without leaking sensitive solver/medical attributes
+- [ ] Protect `ArtifactsBucket` custom templates from 7-day snapshot expiry in `infrastructure/template.yaml` and add S3 upload/validation/preview/replace/remove/restore endpoints (PNG, JPG/JPEG, PDF)
+- [ ] Build Invitation Template studio & live guest/family preview + test-send UI (default & custom uploaded designs)
+
+### [ ] Phase E — Amazon SES Invitation Dispatch and Tracking (4%)
+- [ ] Resolve individual vs combined family invitation recipients without duplicate sends (showing per-member tables/zones when split) and allow changing family representative
+- [ ] Implement explicit preview -> confirm -> send SES dispatch workflow (including MIME attachment/inline visual support for custom PNG/JPG/PDF templates) tied to finalized `plan_version`
+- [ ] Store and display per-plan/per-recipient invitation history, SES delivery stats, retry of failed sends, and affected-recipient delta updates after plan changes
+
+### [ ] Phase F — Demo Account and Sample Event Seeding (3%)
+- [ ] Create idempotent admin seed/reset script provisioning dedicated Firebase demo organizer (`A Winter Wedding`: ~400 guests, 42 tables, realistic mixed individual/family invites, pre-generated draft plan, reproducible late-RSVP scenario) without weakening Google-only registration or leaking credentials
+- [ ] Verify demo data isolation, synthetic email dispatch guardrails, and secure credential delivery
+
+### [ ] Phase G — Integration Testing, Security Checks and Deployment (3%)
+- [ ] Execute all 25 required enhancement test scenarios across frontend, backend, solver, and AWS/SES
+- [ ] Run `pytest`, `tsc --noEmit`, `vite build`, `npm audit`, `pip check`, and `sam validate --lint`
+- [ ] Deploy updated SAM stack (`shaadi-seating-dev`) and Amplify frontend (`d1qb2aqi9nou91`), run live AWS E2E checks, and push to GitHub `origin/main`
+
 ### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
 
 ---
@@ -151,6 +188,7 @@
 | Phase 10B | Full Python suite (incl. 8 email templates, SES Stubber, Firebase auth guard) + `pip check` + `sam validate --lint` | `.\.venv\Scripts\pytest.exe -v` | **60 passed in 7.27s; `pip check` clean; valid SAM template** |
 | Phase 10C | Frontend TypeScript, Vite build, `npm audit`, and full `pytest` suite | `npm run typecheck && npm run build && npm audit` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2068 modules (`4.81s`); 0 npm vulnerabilities; 61 passed in 8.85s** |
 | Phase 10D | Local browser E2E (`127.0.0.1:5173`) + Live AWS E2E (`Firebase -> API GW -> Authorizer -> Secrets Manager -> SFN -> DynamoDB -> SES`) + final `pytest` | `verify_aws_firebase_e2e.py` & `.\.venv\Scripts\pytest.exe -v` | **Live AWS `OPTIMAL` `0` violations, `403 ONBOARDING_REQUIRED` verified, SES `ACCEPTED_BY_SES` verified, `61 passed in 17.25s`** |
+| Phase A | Frontend `typecheck` + `build` & full `pytest` suite (incl. Dashboard state & cleanup tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2068 modules (`3.66s`); 64 passed in 12.44s** |
 
 ---
 

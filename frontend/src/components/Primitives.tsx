@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
-import { AlertCircle, CheckCircle2, Info, Lock, Sparkles, TriangleAlert, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info, Loader2, Lock, Sparkles, TriangleAlert, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
@@ -9,6 +9,8 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   icon?: ReactNode;
+  loading?: boolean;
+  loadingText?: string;
 }
 
 const variantStyles: Record<ButtonVariant, string> = {
@@ -32,17 +34,23 @@ export function Button({
   variant = "primary",
   size = "md",
   icon,
+  loading = false,
+  loadingText,
+  disabled,
   children,
   className = "",
   ...rest
 }: ButtonProps) {
+  const isDisabled = Boolean(disabled || loading);
   return (
     <button
+      disabled={isDisabled}
+      aria-busy={loading || undefined}
       className={`inline-flex items-center justify-center font-medium transition-colors duration-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${variantStyles[variant]} ${sizeStyles[size]} ${className}`}
       {...rest}
     >
-      {icon}
-      {children}
+      {loading ? <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" /> : icon}
+      {loading && loadingText ? loadingText : children}
     </button>
   );
 }

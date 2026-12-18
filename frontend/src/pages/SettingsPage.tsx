@@ -50,10 +50,13 @@ export function SettingsPage({ event }: { event: EventDto | undefined }) {
         actions={
           <Button
             icon={<Save className="w-4 h-4" />}
-            disabled={updateMut.isPending}
-            onClick={() => updateMut.mutate()}
+            loading={updateMut.isPending}
+            loadingText="Saving settings..."
+            onClick={() => {
+              if (!updateMut.isPending) updateMut.mutate();
+            }}
           >
-            {updateMut.isPending ? "Saving..." : "Save Settings"}
+            Save Settings
           </Button>
         }
       />

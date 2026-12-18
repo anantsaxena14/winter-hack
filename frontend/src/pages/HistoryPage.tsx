@@ -8,17 +8,23 @@ export function HistoryPage({
   acceptedPlanVersion,
   onAcceptPlan,
   isAccepting,
-  showSkeletons,
 }: {
   eventId: string | null;
   acceptedPlanVersion: number | null;
   onAcceptPlan: (planVersion: number) => void;
   isAccepting: boolean;
-  showSkeletons: boolean;
 }) {
   const { data: plans = [], isLoading } = usePlans(eventId);
 
-  if (showSkeletons || isLoading) {
+  if (!eventId) {
+    return (
+      <Card className="text-sm text-[var(--color-text-secondary)]">
+        Create or select a wedding event first to inspect plan version history.
+      </Card>
+    );
+  }
+
+  if (isLoading) {
     return (
       <div className="space-y-6">
         <SectionHeader title="Seating History & Change Comparison" subtitle="Compare plan versions and roll back safely." />
@@ -100,7 +106,8 @@ export function HistoryPage({
                     <Button
                       variant="secondary"
                       size="sm"
-                      disabled={isAccepting}
+                      loading={isAccepting}
+                      loadingText={`Restoring v${plan.plan_version}...`}
                       icon={<RotateCcw className="w-3.5 h-3.5" />}
                       onClick={() => onAcceptPlan(plan.plan_version)}
                     >

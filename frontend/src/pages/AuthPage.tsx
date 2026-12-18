@@ -372,11 +372,12 @@ export function AuthPage({
               variant="secondary"
               size="lg"
               className="w-full"
-              disabled={busy}
+              loading={busy}
+              loadingText="Verifying Google account..."
               onClick={handleGoogleContinue}
               icon={<GoogleMark />}
             >
-              {busy ? "Verifying Google account..." : "Continue with Google"}
+              Continue with Google
             </Button>
 
             <div className="relative flex items-center py-1">
@@ -457,8 +458,8 @@ export function AuthPage({
                 <span>Remember this session on this device</span>
               </label>
 
-              <Button type="submit" size="lg" className="w-full" disabled={busy}>
-                {busy ? "Signing in..." : "Sign In & Open Dashboard"}
+              <Button type="submit" size="lg" className="w-full" loading={busy} loadingText="Signing in...">
+                Sign In &amp; Open Dashboard
               </Button>
             </form>
           </div>
@@ -477,11 +478,12 @@ export function AuthPage({
               type="button"
               size="lg"
               className="w-full"
-              disabled={busy}
+              loading={busy}
+              loadingText="Connecting Google..."
               onClick={handleGoogleContinue}
               icon={<GoogleMark />}
             >
-              {busy ? "Connecting Google..." : "Continue with Google to Register"}
+              Continue with Google to Register
             </Button>
           </div>
         )}
@@ -548,8 +550,8 @@ export function AuthPage({
 
             {renderStrengthChecklist()}
 
-            <Button type="submit" size="lg" className="w-full" disabled={busy}>
-              {busy ? "Linking Password & Finishing Setup..." : "Link Password & Open Dashboard"}
+            <Button type="submit" size="lg" className="w-full" loading={busy} loadingText="Linking password & finishing setup...">
+              Link Password &amp; Open Dashboard
             </Button>
           </form>
         )}
@@ -576,8 +578,8 @@ export function AuthPage({
               </div>
             </div>
 
-            <Button type="submit" size="lg" className="w-full" disabled={busy}>
-              {busy ? "Sending Recovery Email..." : "Send Password Reset Link"}
+            <Button type="submit" size="lg" className="w-full" loading={busy} loadingText="Sending recovery email...">
+              Send Password Reset Link
             </Button>
 
             <button
@@ -670,8 +672,8 @@ export function AuthPage({
                   />
                 </div>
                 {renderStrengthChecklist()}
-                <Button type="submit" size="lg" className="w-full" disabled={busy}>
-                  {busy ? "Updating Password..." : "Update Password"}
+                <Button type="submit" size="lg" className="w-full" loading={busy} loadingText="Updating password...">
+                  Update Password
                 </Button>
               </form>
             )}

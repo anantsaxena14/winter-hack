@@ -72,16 +72,30 @@ function SeatingAppContent() {
   const [route, setRoute] = useState<AppRoute>(() => getInitialRoute(getSavedSession()));
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [showSkeletons, setShowSkeletons] = useState<boolean>(false);
+  const [openCreateEventModal, setOpenCreateEventModal] = useState(false);
 
   const isOnboarded = Boolean(session && session.onboardingCompleted && !session.needsPasswordSetup);
-  const { data: events = [], isError: eventsError } = useEvents(isOnboarded);
+  const {
+    data: events = [],
+    isLoading: loadingEvents,
+    isError: eventsError,
+    error: eventsErrObj,
+    refetch: refetchEvents,
+    isFetching: fetchingEvents,
+  } = useEvents(isOnboarded);
   const activeEventId =
     selectedEventId && events.some((e) => e.event_id === selectedEventId)
       ? selectedEventId
       : (events[0]?.event_id ?? null);
 
-  const { data: summary, isLoading: loadingSummary } = useEventSummary(activeEventId);
+  const {
+    data: summary,
+    isLoading: loadingSummary,
+    isError: summaryError,
+    error: summaryErrObj,
+    refetch: refetchSummary,
+    isFetching: fetchingSummary,
+  } = useEventSummary(activeEventId);
   const { data: plans = [] } = usePlans(activeEventId);
   const { data: activeJob } = useOptimizationJob(activeJobId);
   const invalidateEvent = useInvalidateEvent(activeEventId, "plans");
@@ -130,7 +144,7 @@ function SeatingAppContent() {
   }, [session]);
 
   const handleGeneratePlan = (mode: PlanMode = "INITIAL", allowPartial = false) => {
-    if (!activeEventId) return;
+    if (!activeEventId || startOpt.isPending || isOptimizing) return;
     startOpt.mutate(
       { mode, allow_partial: allowPartial, time_limit_seconds: 15 },
       {
@@ -220,17 +234,18 @@ function SeatingAppContent() {
               setActiveJobId(null);
               navigate("dashboard");
             }}
+            openCreateRequested={openCreateEventModal}
+            onConsumeCreateRequest={() => setOpenCreateEventModal(false)}
           />
         );
       case "guests":
-        return <GuestsPage eventId={activeEventId} zones={zones} showSkeletons={showSkeletons} />;
+        return <GuestsPage eventId={activeEventId} zones={zones} />;
       case "tables":
         return (
           <TablesPage
             eventId={activeEventId}
             zones={zones}
             activePlan={summary?.active_plan ?? null}
-            showSkeletons={showSkeletons}
           />
         );
       case "constraints":
@@ -241,7 +256,6 @@ function SeatingAppContent() {
             eventId={activeEventId}
             zones={zones}
             activePlan={summary?.active_plan ?? candidatePlan ?? null}
-            showSkeletons={showSkeletons}
           />
         );
       case "results":
@@ -252,7 +266,9 @@ function SeatingAppContent() {
             acceptedPlan={summary?.active_plan ?? null}
             eventId={activeEventId}
             acceptedPlanVersion={activeEvent?.accepted_plan_version ?? null}
-            onAcceptPlan={(ver) => acceptPlan.mutate(ver)}
+            onAcceptPlan={(ver) => {
+              if (!acceptPlan.isPending) acceptPlan.mutate(ver);
+            }}
             isAccepting={acceptPlan.isPending}
             onNavigate={navigate}
           />
@@ -262,26 +278,45 @@ function SeatingAppContent() {
           <HistoryPage
             eventId={activeEventId}
             acceptedPlanVersion={activeEvent?.accepted_plan_version ?? null}
-            onAcceptPlan={(ver) => acceptPlan.mutate(ver)}
+            onAcceptPlan={(ver) => {
+              if (!acceptPlan.isPending) acceptPlan.mutate(ver);
+            }}
             isAccepting={acceptPlan.isPending}
-            showSkeletons={showSkeletons}
           />
         );
       case "settings":
         return <SettingsPage event={activeEvent} />;
       case "dashboard":
-      default:
+      default: {
+        const dashLoading = loadingEvents || (Boolean(activeEventId) && loadingSummary);
+        const dashError = eventsError
+          ? ((eventsErrObj as Error | null) ?? new Error("Unable to load events."))
+          : summaryError
+            ? ((summaryErrObj as Error | null) ?? new Error("Unable to load event summary."))
+            : null;
         return (
           <DashboardPage
+            organizerName={session?.displayName}
+            eventsCount={events.length}
             summary={summary}
             activeJob={activeJob}
-            isLoading={loadingSummary}
-            showSkeletons={showSkeletons}
+            isLoading={dashLoading}
+            error={dashError}
+            isRetrying={fetchingEvents || fetchingSummary}
+            onRetry={() => {
+              if (eventsError) void refetchEvents();
+              else void refetchSummary();
+            }}
+            onCreateFirstEvent={() => {
+              setOpenCreateEventModal(true);
+              navigate("events");
+            }}
             onNavigate={navigate}
             onGeneratePlan={handleGeneratePlan}
             isLaunching={startOpt.isPending}
           />
         );
+      }
     }
   };
 
@@ -295,13 +330,11 @@ function SeatingAppContent() {
         setSelectedEventId(id);
         setActiveJobId(null);
       }}
-      showSkeletons={showSkeletons}
-      onToggleSkeletons={() => setShowSkeletons((v) => !v)}
       onGeneratePlan={() => handleGeneratePlan("INITIAL", false)}
       isOptimizing={isOptimizing || startOpt.isPending}
       session={session}
     >
-      {eventsError ? (
+      {eventsError && route !== "dashboard" ? (
         <div className="mb-4 p-3 rounded-[var(--radius-md)] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs text-[var(--color-warning-text)]">
           Could not reach the backend API. Ensure <code>scripts/local_api.py</code> is running locally (or configure <code>VITE_API_BASE_URL</code>).
         </div>
@@ -309,7 +342,7 @@ function SeatingAppContent() {
 
       <AnimatePresence mode="wait">
         <motion.div
-          key={`${route}-${showSkeletons ? "skel" : "ready"}`}
+          key={route}
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}

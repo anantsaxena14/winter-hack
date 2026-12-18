@@ -85,10 +85,11 @@ export function ResultsPage({
             {canAccept ? (
               <Button
                 icon={<CheckCircle2 className="w-4 h-4" />}
-                disabled={isAccepting}
+                loading={isAccepting}
+                loadingText={`Accepting v${candidatePlan.plan_version}...`}
                 onClick={() => onAcceptPlan(candidatePlan.plan_version)}
               >
-                {isAccepting ? "Accepting..." : `Accept Plan v${candidatePlan.plan_version}`}
+                {`Accept Plan v${candidatePlan.plan_version}`}
               </Button>
             ) : null}
           </>

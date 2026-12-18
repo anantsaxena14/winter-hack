@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import {
   CalendarHeart,
   CheckCircle2,
-  Eye,
   GitCompareArrows,
   LayoutDashboard,
   LayoutGrid,
@@ -46,8 +45,6 @@ interface AppShellProps {
   events: EventDto[];
   activeEventId: string | null;
   onSelectEvent: (eventId: string) => void;
-  showSkeletons: boolean;
-  onToggleSkeletons: () => void;
   onGeneratePlan: () => void;
   isOptimizing: boolean;
   session: AuthSession | null;
@@ -60,8 +57,6 @@ export function AppShell({
   events,
   activeEventId,
   onSelectEvent,
-  showSkeletons,
-  onToggleSkeletons,
   onGeneratePlan,
   isOptimizing,
   session,
@@ -198,26 +193,16 @@ export function AppShell({
 
           <div className="flex items-center gap-2 shrink-0">
             <Button
-              variant={showSkeletons ? "primary" : "secondary"}
-              size="sm"
-              icon={<Eye className="w-3.5 h-3.5" />}
-              onClick={onToggleSkeletons}
-              aria-pressed={showSkeletons}
-            >
-              <span className="hidden sm:inline">{showSkeletons ? "Hide Skeletons" : "Skeletons"}</span>
-            </Button>
-
-            <Button
               variant="primary"
               size="md"
               icon={<Play className="w-3.5 h-3.5" />}
+              loading={isOptimizing}
+              loadingText="Generating plan..."
               onClick={onGeneratePlan}
-              disabled={!activeEventId || isOptimizing}
+              disabled={!activeEventId}
             >
-              <span className="hidden sm:inline">
-                {isOptimizing ? "Optimizing..." : "Generate Seating Plan"}
-              </span>
-              <span className="sm:hidden">{isOptimizing ? "Running" : "Optimize"}</span>
+              <span className="hidden sm:inline">Generate Seating Plan</span>
+              <span className="sm:hidden">Optimize</span>
             </Button>
           </div>
         </header>

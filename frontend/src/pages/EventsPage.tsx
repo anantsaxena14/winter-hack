@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Calendar, CheckCircle2, MapPin, Plus, Users } from "lucide-react";
 import { Badge, Button, Card, Modal, SectionHeader } from "@/components/Primitives";
@@ -9,15 +9,30 @@ interface EventsPageProps {
   events: EventDto[];
   activeEventId: string | null;
   onSelectEvent: (id: string) => void;
+  openCreateRequested?: boolean;
+  onConsumeCreateRequest?: () => void;
 }
 
-export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageProps) {
+export function EventsPage({
+  events,
+  activeEventId,
+  onSelectEvent,
+  openCreateRequested = false,
+  onConsumeCreateRequest,
+}: EventsPageProps) {
   const qc = useQueryClient();
-  const [modalOpen, setModalOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(openCreateRequested);
   const [name, setName] = useState("");
   const [eventDate, setEventDate] = useState("2026-12-22");
   const [venue, setVenue] = useState("Heritage Ballroom & Heated Courtyard");
   const [capacity, setCapacity] = useState(420);
+
+  useEffect(() => {
+    if (openCreateRequested) {
+      setModalOpen(true);
+      onConsumeCreateRequest?.();
+    }
+  }, [openCreateRequested, onConsumeCreateRequest]);
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -116,6 +131,7 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
+            if (createMut.isPending) return;
             if (name.trim()) createMut.mutate();
           }}
         >
@@ -179,8 +195,8 @@ export function EventsPage({ events, activeEventId, onSelectEvent }: EventsPageP
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={createMut.isPending}>
-              {createMut.isPending ? "Creating..." : "Create Event"}
+            <Button type="submit" loading={createMut.isPending} loadingText="Creating event...">
+              Create Event
             </Button>
           </div>
         </form>

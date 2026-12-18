@@ -1,10 +1,13 @@
 import { useState } from "react";
 import {
+  AlertCircle,
   Armchair,
+  CalendarPlus,
   CheckCircle2,
   Clock,
   LayoutGrid,
   Play,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -12,6 +15,7 @@ import {
   Users,
   UserX,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { JobStageStepper } from "@/components/JobStageStepper";
 import { Badge, Button, Card, SectionHeader, StatCard } from "@/components/Primitives";
 import { DashboardSkeleton } from "@/components/Skeletons";
@@ -19,20 +23,53 @@ import type { EventSummaryDto, OptimizationJobDto, PlanMode } from "@/types/api"
 import type { AppRoute } from "@/types/ui";
 
 interface DashboardPageProps {
+  organizerName?: string;
+  eventsCount: number;
   summary: EventSummaryDto | undefined;
   activeJob: OptimizationJobDto | undefined;
   isLoading: boolean;
-  showSkeletons: boolean;
+  error: Error | null;
+  isRetrying: boolean;
+  onRetry: () => void;
+  onCreateFirstEvent: () => void;
   onNavigate: (route: AppRoute) => void;
   onGeneratePlan: (mode: PlanMode, allowPartial: boolean) => void;
   isLaunching: boolean;
 }
 
+const ONBOARDING_STEPS = [
+  {
+    step: "1",
+    title: "Create an event",
+    description: "Set your wedding title, date, venue, and target guest capacity.",
+  },
+  {
+    step: "2",
+    title: "Add guests & configure venue",
+    description: "Import your guest list, note accessibility or warmth needs, and arrange tables.",
+  },
+  {
+    step: "3",
+    title: "Generate an optimized plan",
+    description: "Run the CP-SAT solver to balance family cohesion, comfort, and hard rules.",
+  },
+  {
+    step: "4",
+    title: "Finalize & send invitations",
+    description: "Review and lock the seating plan, then dispatch personalized SES invitations.",
+  },
+];
+
 export function DashboardPage({
+  organizerName,
+  eventsCount,
   summary,
   activeJob,
   isLoading,
-  showSkeletons,
+  error,
+  isRetrying,
+  onRetry,
+  onCreateFirstEvent,
   onNavigate,
   onGeneratePlan,
   isLaunching,
@@ -40,8 +77,99 @@ export function DashboardPage({
   const [mode, setMode] = useState<PlanMode>("INITIAL");
   const [allowPartial, setAllowPartial] = useState(false);
 
-  if (showSkeletons || isLoading || !summary) {
+  if (isLoading) {
     return <DashboardSkeleton />;
+  }
+
+  if (error) {
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
+        className="max-w-xl mx-auto py-8"
+      >
+        <Card className="space-y-4 border-[var(--color-danger-border)]">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-[var(--radius-sm)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)] shrink-0">
+              <AlertCircle className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="font-editorial text-xl font-semibold text-[var(--color-text-primary)]">
+                Unable to load dashboard
+              </h1>
+              <p className="text-sm text-[var(--color-text-secondary)]">
+                {error.message || "We could not retrieve your wedding events right now. Please check your connection and try again."}
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <Button
+              variant="primary"
+              icon={<RefreshCw className="w-4 h-4" />}
+              loading={isRetrying}
+              loadingText="Retrying..."
+              onClick={onRetry}
+            >
+              Retry
+            </Button>
+          </div>
+        </Card>
+      </motion.div>
+    );
+  }
+
+  if (eventsCount === 0 || !summary) {
+    const cleanName = organizerName?.trim() || "Organizer";
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.24, ease: "easeOut" }}
+        className="max-w-4xl mx-auto space-y-6 py-4"
+      >
+        <Card className="space-y-5 p-6 sm:p-8 bg-[var(--color-surface)]">
+          <div className="space-y-2 max-w-2xl">
+            <Badge tone="sage">Welcome</Badge>
+            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--color-text-primary)]">
+              Welcome, {cleanName}
+            </h1>
+            <p className="text-sm sm:text-base text-[var(--color-text-secondary)] leading-relaxed">
+              Shaadi Seating Solver helps you plan thoughtful, constraint-aware winter wedding seating
+              without spreadsheet guesswork—respecting accessibility clearance, warmth zones, family groups,
+              and separation rules cleanly.
+            </p>
+          </div>
+
+          <div className="pt-1">
+            <Button
+              size="lg"
+              icon={<CalendarPlus className="w-4 h-4" />}
+              onClick={onCreateFirstEvent}
+            >
+              Create Your First Event
+            </Button>
+          </div>
+        </Card>
+
+        <section aria-label="How Shaadi Seating Solver works" className="space-y-3">
+          <h2 className="font-editorial text-lg font-semibold text-[var(--color-text-primary)] px-1">
+            How it works
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {ONBOARDING_STEPS.map((item) => (
+              <Card key={item.step} className="space-y-2 bg-[var(--color-surface)]">
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[var(--color-surface-sage)] border border-[var(--color-sage-soft)] text-xs font-semibold text-[var(--color-sage-strong)]">
+                  {item.step}
+                </span>
+                <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">{item.title}</h3>
+                <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">{item.description}</p>
+              </Card>
+            ))}
+          </div>
+        </section>
+      </motion.div>
+    );
   }
 
   const { event, metrics, active_plan } = summary;
@@ -82,10 +210,11 @@ export function DashboardPage({
             </Button>
             <Button
               icon={<Play className="w-4 h-4" />}
+              loading={isLaunching}
+              loadingText="Generating plan..."
               onClick={() => onGeneratePlan(mode, allowPartial)}
-              disabled={isLaunching}
             >
-              {isLaunching ? "Starting..." : "Generate / Update Seating Plan"}
+              Generate / Update Seating Plan
             </Button>
           </div>
         }
