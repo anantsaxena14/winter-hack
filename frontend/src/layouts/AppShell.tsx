@@ -108,8 +108,8 @@ export function AppShell({
   );
 
   const sidebarContent = (
-    <div className="flex flex-col h-full justify-between p-4">
-      <div className="space-y-6">
+    <div className="flex flex-col min-h-full justify-between gap-4 p-4">
+      <div className="space-y-5">
         <div className="px-2 pt-1">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-[var(--radius-sm)] bg-[var(--color-sage-strong)] text-white flex items-center justify-center font-editorial text-base font-semibold shrink-0">
@@ -124,7 +124,7 @@ export function AppShell({
           </div>
         </div>
 
-        <nav className="space-y-5" aria-label="Primary navigation">
+        <nav className="space-y-4" aria-label="Primary navigation">
           {renderNavGroup("workspace", "Event Setup")}
           {renderNavGroup("planning", "Seating & Solver")}
           {renderNavGroup("account", "Account & Admin")}
@@ -153,7 +153,7 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen flex bg-[var(--color-canvas)] text-[var(--color-text-primary)] overflow-x-hidden">
+    <div className="min-h-screen flex bg-[var(--color-canvas)] text-[var(--color-text-primary)] overflow-x-clip">
       {isLoggedIn ? (
         <aside className="hidden md:block w-60 lg:w-64 shrink-0 border-r border-[var(--color-border)] bg-[var(--color-surface)]">
           <div className="sticky top-0 h-screen overflow-y-auto">{sidebarContent}</div>
