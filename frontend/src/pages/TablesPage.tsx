@@ -197,7 +197,7 @@ export function TablesPage({
               ))}
             </select>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label htmlFor="t-cap" className="text-xs font-medium">Capacity</label>
               <input id="t-cap" type="number" min={1} max={50} value={capacity} onChange={(e) => setCapacity(Number(e.target.value))} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />

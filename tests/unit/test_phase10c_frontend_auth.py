@@ -34,5 +34,10 @@ def test_frontend_migrated_from_cognito_to_firebase_auth() -> None:
     assert "Password Reset Complete" in auth_page
     assert "Show password" in auth_page and "Hide password" in auth_page
     assert "Remember this session" in auth_page
+    assert "Organizer Profile" in auth_page
     assert "createUserWithEmailAndPassword" not in auth_ts
     assert "createUserWithEmailAndPassword" not in auth_page
+
+    app_shell = (ROOT / "frontend" / "src" / "layouts" / "AppShell.tsx").read_text(encoding="utf-8")
+    assert 'isLoggedIn ? "Profile" : "Organizer Sign In"' in app_shell
+    assert "{isLoggedIn ? (" in app_shell

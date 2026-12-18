@@ -33,13 +33,15 @@ export type AuthViewMode =
   | "create-password"
   | "forgot"
   | "reset"
-  | "reset-success";
+  | "reset-success"
+  | "profile";
 
 interface AuthPageProps {
   session: AuthSession | null;
   resetOobCode?: string | null;
   onAuthenticated: (session: AuthSession) => void;
   onSignedOut: () => void;
+  onGoDashboard?: () => void;
   onClearResetParams?: () => void;
 }
 
@@ -71,13 +73,17 @@ export function AuthPage({
   resetOobCode,
   onAuthenticated,
   onSignedOut,
+  onGoDashboard,
   onClearResetParams,
 }: AuthPageProps) {
+  const isSignedInProfile = Boolean(session && session.onboardingCompleted && !session.needsPasswordSetup);
   const initialMode: AuthViewMode = resetOobCode
     ? "reset"
     : session?.needsPasswordSetup
       ? "create-password"
-      : "login";
+      : isSignedInProfile
+        ? "profile"
+        : "login";
 
   const [mode, setMode] = useState<AuthViewMode>(initialMode);
   const [email, setEmail] = useState(session?.email || "");
@@ -118,8 +124,13 @@ export function AuthPage({
     if (session?.needsPasswordSetup && !resetOobCode) {
       setMode("create-password");
       setEmail(session.email);
+    } else if (isSignedInProfile && !resetOobCode && mode !== "forgot" && mode !== "reset" && mode !== "reset-success") {
+      setMode("profile");
+      setEmail(session?.email || "");
+    } else if (!session && mode === "profile") {
+      setMode("login");
     }
-  }, [session?.needsPasswordSetup, session?.email, resetOobCode]);
+  }, [session?.needsPasswordSetup, session?.email, isSignedInProfile, resetOobCode]);
 
   const handleGoogleContinue = async () => {
     if (busy) return;
@@ -255,60 +266,121 @@ export function AuthPage({
   };
 
   return (
-    <div className="max-w-md mx-auto py-8">
-      <Card className="p-6 sm:p-8 space-y-6">
+    <div className="w-full max-w-md mx-auto py-4 sm:py-8">
+      <Card className="p-5 sm:p-8 space-y-6">
         <div className="space-y-2">
           <Badge tone={firebaseReady ? "success" : "sage"} icon={<ShieldCheck className="w-3.5 h-3.5" />}>
             {firebaseReady ? "Firebase Authentication" : "Local Development Auth Mode"}
           </Badge>
           <h1 className="font-editorial text-2xl font-semibold">
-            {mode === "login"
-              ? "Organizer Sign In"
-              : mode === "register"
-                ? "Google-Verified Registration"
-                : mode === "create-password"
-                  ? "Create Your Password"
-                  : mode === "forgot"
-                    ? "Recover Password"
-                    : mode === "reset"
-                      ? "Choose New Password"
-                      : "Password Reset Complete"}
+            {mode === "profile"
+              ? "Organizer Profile"
+              : mode === "login"
+                ? "Organizer Sign In"
+                : mode === "register"
+                  ? "Google-Verified Registration"
+                  : mode === "create-password"
+                    ? "Create Your Password"
+                    : mode === "forgot"
+                      ? "Recover Password"
+                      : mode === "reset"
+                        ? "Choose New Password"
+                        : "Password Reset Complete"}
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)]">
-            {mode === "login"
-              ? "Sign in with Google or your linked email and password to manage your wedding seating plans."
-              : mode === "register"
-                ? "New organizer accounts register exclusively via Google Sign-In, then link a password onto the same account."
-                : mode === "create-password"
-                  ? "Finish onboarding by linking a password to your verified Google profile."
-                  : mode === "forgot"
-                    ? "Enter your registered email address and we will email a secure recovery link through Amazon SES."
-                    : mode === "reset"
-                      ? "Set a strong new password for your organizer account."
-                      : "Your password has been updated. You can now sign in with Google or your new password."}
+            {mode === "profile"
+              ? "Your organizer account is active and secured for managing wedding events and seating plans."
+              : mode === "login"
+                ? "Sign in with Google or your linked email and password to manage your wedding seating plans."
+                : mode === "register"
+                  ? "New organizer accounts register exclusively via Google Sign-In, then link a password onto the same account."
+                  : mode === "create-password"
+                    ? "Finish onboarding by linking a password to your verified Google profile."
+                    : mode === "forgot"
+                      ? "Enter your registered email address and we will email a secure recovery link through Amazon SES."
+                      : mode === "reset"
+                        ? "Set a strong new password for your organizer account."
+                        : "Your password has been updated. You can now sign in with Google or your new password."}
           </p>
         </div>
 
-        {session && session.onboardingCompleted && mode !== "reset" && mode !== "reset-success" ? (
-          <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--color-success-bg)] border border-[var(--color-success-border)] flex items-center justify-between gap-2 text-xs text-[var(--color-success-text)]">
-            <div className="flex items-center gap-2 min-w-0">
+        {mode === "profile" && session ? (
+          <div className="space-y-5">
+            <div className="p-4 rounded-[var(--radius-md)] bg-[var(--color-surface-muted)] border border-[var(--color-border)] flex items-center gap-3.5 min-w-0">
               {session.photoUrl ? (
-                <img src={session.photoUrl} alt="" className="w-6 h-6 rounded-full object-cover shrink-0" />
-              ) : null}
-              <span className="truncate">Signed in as {session.email}</span>
+                <img src={session.photoUrl} alt="" className="w-11 h-11 rounded-full object-cover shrink-0" />
+              ) : (
+                <div className="w-11 h-11 rounded-full bg-[var(--color-sage-soft)] text-[var(--color-sage-strong)] flex items-center justify-center font-semibold text-base shrink-0">
+                  {(session.displayName || session.email || "O").slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-[var(--color-text-primary)] truncate">
+                  {session.displayName || "Wedding Organizer"}
+                </p>
+                <p className="text-xs text-[var(--color-text-secondary)] truncate">{session.email}</p>
+              </div>
+              <Badge tone="success" className="shrink-0">
+                Active
+              </Badge>
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<LogOut className="w-3.5 h-3.5" />}
-              onClick={async () => {
-                await signOutOrganizer();
-                onSignedOut();
-                setMode("login");
-              }}
-            >
-              Sign Out
-            </Button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)]">
+                <p className="text-[var(--color-text-muted)]">Onboarding</p>
+                <p className="font-medium text-[var(--color-text-primary)] mt-0.5">Verified &amp; Complete</p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)]">
+                <p className="text-[var(--color-text-muted)]">Sign-In Methods</p>
+                <p className="font-medium text-[var(--color-text-primary)] mt-0.5">
+                  {session.providers?.length ? session.providers.join(", ") : "Google & Email/Password"}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] sm:col-span-2">
+                <p className="text-[var(--color-text-muted)]">Organizer UID</p>
+                <p className="font-mono text-[11px] text-[var(--color-text-primary)] mt-0.5 break-all">
+                  {session.uid}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              {onGoDashboard ? (
+                <Button type="button" size="lg" className="w-full" onClick={onGoDashboard}>
+                  Back to Dashboard
+                </Button>
+              ) : null}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  className="w-full"
+                  onClick={() => {
+                    setEmail(session.email);
+                    setError(null);
+                    setInfo(null);
+                    setMode("forgot");
+                  }}
+                >
+                  Reset Password
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  className="w-full"
+                  icon={<LogOut className="w-3.5 h-3.5" />}
+                  onClick={async () => {
+                    await signOutOrganizer();
+                    onSignedOut();
+                    setMode("login");
+                  }}
+                >
+                  Sign Out
+                </Button>
+              </div>
+            </div>
           </div>
         ) : null}
 
@@ -585,13 +657,13 @@ export function AuthPage({
             <button
               type="button"
               onClick={() => {
-                setMode("login");
+                setMode(isSignedInProfile ? "profile" : "login");
                 setError(null);
               }}
               className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] cursor-pointer pt-1"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Sign In</span>
+              <span>{isSignedInProfile ? "Back to Profile" : "Back to Sign In"}</span>
             </button>
           </form>
         )}

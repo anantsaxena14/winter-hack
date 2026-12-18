@@ -117,8 +117,8 @@ function SeatingAppContent() {
     }
   }, [activeJob?.job_id, activeJob?.status]);
 
-  const navigate = (nextRoute: AppRoute) => {
-    if (!isOnboarded && nextRoute !== "auth" && nextRoute !== "reset-password") {
+  const navigate = (nextRoute: AppRoute, allowSignedIn = false) => {
+    if (!allowSignedIn && !isOnboarded && nextRoute !== "auth" && nextRoute !== "reset-password") {
       setRoute("auth");
       window.location.hash = "auth";
       return;
@@ -130,8 +130,10 @@ function SeatingAppContent() {
   useEffect(() => {
     return subscribeToAuthSession((nextSess) => {
       setSession(nextSess);
-      if (nextSess?.needsPasswordSetup) {
-        setRoute("auth");
+      if (nextSess?.needsPasswordSetup || !nextSess || !nextSess.onboardingCompleted) {
+        if (!extractResetOobCode()) {
+          setRoute("auth");
+        }
       }
     });
   }, []);
@@ -139,7 +141,7 @@ function SeatingAppContent() {
   useEffect(() => {
     const onHashChange = () => {
       setResetOobCode(extractResetOobCode());
-      setRoute(getInitialRoute(session));
+      setRoute(getInitialRoute(getSavedSession() ?? session));
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -191,15 +193,17 @@ function SeatingAppContent() {
             session={session}
             resetOobCode={resetOobCode}
             onClearResetParams={clearResetParams}
+            onGoDashboard={() => navigate("dashboard", true)}
             onAuthenticated={(s) => {
               setSession(s);
               if (s.onboardingCompleted && !s.needsPasswordSetup) {
-                navigate("dashboard");
+                navigate("dashboard", true);
               }
             }}
             onSignedOut={() => {
               setSession(null);
               setSelectedEventId(null);
+              navigate("auth");
             }}
           />
         );
@@ -214,15 +218,17 @@ function SeatingAppContent() {
             session={session}
             resetOobCode={resetOobCode}
             onClearResetParams={clearResetParams}
+            onGoDashboard={() => navigate("dashboard", true)}
             onAuthenticated={(s) => {
               setSession(s);
               if (s.onboardingCompleted && !s.needsPasswordSetup) {
-                navigate("dashboard");
+                navigate("dashboard", true);
               }
             }}
             onSignedOut={() => {
               setSession(null);
               setSelectedEventId(null);
+              navigate("auth");
             }}
           />
         );

@@ -258,7 +258,7 @@ export function EventsPage({
               className="w-full h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label htmlFor="ev-date" className="text-xs font-medium text-[var(--color-text-secondary)]">
                 Event Date
