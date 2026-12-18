@@ -194,3 +194,75 @@ def test_api_incremental_preview_accept_and_rollback() -> None:
     rb = req("POST", f"/events/{eid}/plans/1/accept")
     assert rb["statusCode"] == 200
     assert json.loads(req("GET", f"/events/{eid}")["body"])["event"]["accepted_plan_version"] == 1
+
+
+def test_manual_move_allowed_after_deleting_assigned_table() -> None:
+    store = InMemoryEventStore()
+    from backend.models.domain import Organizer
+    from backend.services.email_service import EmailService
+
+    store.upsert_organizer(
+        Organizer(
+            organizer_id="org-1",
+            email="org-1@example.com",
+            display_name="Org 1",
+            auth_providers=["google.com", "password"],
+            onboarding_completed=True,
+        )
+    )
+    launched: list[dict[str, Any]] = []
+    no_email = EmailService(store=store, sender_email="")
+    opt_svc = OptimizationService(
+        store,
+        workflow_starter=lambda arn, p: launched.append(p) or "arn:exec",
+        state_machine_arn="arn:sm",
+        email_service=no_email,
+    )
+
+    def req(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> dict:
+        return handle_api_request(
+            {
+                "rawPath": path,
+                "requestContext": {
+                    "http": {"method": method, "path": path},
+                    "authorizer": {"lambda": {"firebase_uid": "org-1", "email": "org-1@example.com", "email_verified": "true", "providers": "google.com,password"}},
+                },
+                "headers": headers or {},
+                "body": json.dumps(body) if body is not None else "",
+            },
+            store=store,
+            opt_service=opt_svc,
+            email_service=no_email,
+        )
+
+    ev = json.loads(req("POST", "/events", {"name": "Delete Table Test", "event_date": "2026-12-21"})["body"])
+    eid = ev["event_id"]
+    req("POST", f"/events/{eid}/tables", {"table_id": "T-01", "name": "Table 1", "capacity": 5, "zone": "Warm"})
+    req("POST", f"/events/{eid}/tables", {"table_id": "T-02", "name": "Table 2", "capacity": 6, "zone": "Warm"})
+    for gid in ("G1", "G2", "G3"):
+        req("POST", f"/events/{eid}/guests", {"guest_id": gid, "name": f"Guest {gid}"})
+
+    req("POST", f"/events/{eid}/optimize", {"mode": "INITIAL"}, {"Idempotency-Key": "k-del-1"})
+    s1 = handle_workflow_step({**launched[0], "task": "validate_precheck"}, store=store)
+    s2 = handle_workflow_step({**s1, "task": "solve"}, store=store)
+    handle_workflow_step({**s2, "task": "verify_persist"}, store=store)
+    assert req("POST", f"/events/{eid}/plans/1/accept")["statusCode"] == 200
+
+    # Ensure at least one guest is seated at T-01, then delete T-01
+    assert req("POST", f"/events/{eid}/plans/active/move", {"guest_id": "G1", "target_table_id": "T-01"})["statusCode"] == 200
+    assert req("POST", f"/events/{eid}/plans/active/move", {"guest_id": "G2", "target_table_id": "T-01"})["statusCode"] == 200
+    assert req("DELETE", f"/events/{eid}/tables/T-01")["statusCode"] == 200
+
+    summary = json.loads(req("GET", f"/events/{eid}")["body"])
+    assert "T-01" not in summary["active_plan"]["assignments"].values()
+
+    # Manual validation & assignment of orphaned G1 onto T-02 must succeed cleanly
+    val = req("POST", f"/events/{eid}/plans/active/validate-move", {"guest_id": "G1", "target_table_id": "T-02"})
+    assert val["statusCode"] == 200
+    assert json.loads(val["body"])["valid"] is True
+
+    mv = req("POST", f"/events/{eid}/plans/active/move", {"guest_id": "G1", "target_table_id": "T-02"})
+    assert mv["statusCode"] == 200
+    moved_plan = json.loads(mv["body"])
+    assert moved_plan["assignments"]["G1"] == "T-02"
+    assert "T-01" not in moved_plan["assignments"].values()

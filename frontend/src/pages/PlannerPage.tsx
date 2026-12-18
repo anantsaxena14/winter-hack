@@ -213,16 +213,29 @@ export function PlannerPage({
     useSensor(KeyboardSensor)
   );
 
+  const validTableIds = useMemo(() => new Set(tables.map((t) => t.table_id)), [tables]);
+
   const assignmentsMap = useMemo(() => {
-    if (activePlan) return activePlan.assignments;
-    const fallback: Record<string, string> = {};
+    const clean: Record<string, string> = {};
+    if (activePlan) {
+      Object.entries(activePlan.assignments).forEach(([gid, tid]) => {
+        if (loadingTables || validTableIds.has(tid)) {
+          clean[gid] = tid;
+        }
+      });
+      return clean;
+    }
     guests.forEach((g) => {
-      if (g.rsvp_status === "CONFIRMED" && g.assigned_table_id) {
-        fallback[g.guest_id] = g.assigned_table_id;
+      if (
+        g.rsvp_status === "CONFIRMED" &&
+        g.assigned_table_id &&
+        (loadingTables || validTableIds.has(g.assigned_table_id))
+      ) {
+        clean[g.guest_id] = g.assigned_table_id;
       }
     });
-    return fallback;
-  }, [activePlan, guests]);
+    return clean;
+  }, [activePlan, guests, loadingTables, validTableIds]);
 
   const previousPlan = plans.length > 1 ? plans[1] : null;
 

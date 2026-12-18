@@ -97,13 +97,29 @@ class EventService:
             except NotFoundError:
                 active_plan = None
 
-        confirmed = sum(g.rsvp_status == RsvpStatus.CONFIRMED for g in all_guests)
+        confirmed_guests = [g for g in all_guests if g.rsvp_status == RsvpStatus.CONFIRMED]
+        confirmed = len(confirmed_guests)
+        confirmed_ids = {g.guest_id for g in confirmed_guests}
+        table_ids = {t.table_id for t in tables}
         pending = sum(g.rsvp_status == RsvpStatus.PENDING for g in all_guests)
         cancelled = sum(g.rsvp_status == RsvpStatus.CANCELLED for g in all_guests)
         avail_seats = sum(t.capacity for t in tables if t.is_available)
-        assigned_count = len(active_plan.assignments) if active_plan else sum(
-            1 for g in all_guests if g.rsvp_status == RsvpStatus.CONFIRMED and g.assigned_table_id
-        )
+        if active_plan:
+            active_assignments = {
+                gid: tid
+                for gid, tid in active_plan.assignments.items()
+                if gid in confirmed_ids and tid in table_ids
+            }
+            assigned_count = len(active_assignments)
+            active_plan_payload = active_plan.model_dump(mode="json")
+            active_plan_payload["assignments"] = active_assignments
+        else:
+            assigned_count = sum(
+                1
+                for g in confirmed_guests
+                if g.assigned_table_id and g.assigned_table_id in table_ids
+            )
+            active_plan_payload = None
 
         current_fp = compute_seating_input_fingerprint(
             all_guests, tables, relationships, constraints, ev.weights
@@ -157,7 +173,7 @@ class EventService:
                 "mandatory_violations": active_plan.mandatory_violations if active_plan else 0,
                 "optimization_status": active_plan.solver_status.value if active_plan else "NOT_RUN",
             },
-            "active_plan": active_plan.model_dump(mode="json") if active_plan else None,
+            "active_plan": active_plan_payload,
             "latest_plan_version": latest_plan.plan_version if latest_plan else None,
             "latest_plan_status": latest_plan.status if latest_plan else None,
             "invitations_sent_count": max(
@@ -406,6 +422,21 @@ class EventService:
             weights=ev.weights,
         )
 
+    @staticmethod
+    def _sanitize_assignments(
+        raw_assignments: dict[str, str],
+        guests: list[Guest],
+        tables: list[Table],
+    ) -> dict[str, str]:
+        """Drop stale references to deleted tables or deleted/non-confirmed guests."""
+        confirmed_ids = {g.guest_id for g in guests if g.rsvp_status == RsvpStatus.CONFIRMED}
+        table_ids = {t.table_id for t in tables}
+        return {
+            gid: tid
+            for gid, tid in raw_assignments.items()
+            if gid in confirmed_ids and tid in table_ids
+        }
+
     def validate_manual_move(
         self,
         event_id: str,
@@ -419,17 +450,20 @@ class EventService:
         if not rep.is_valid:
             return {"valid": False, "violations": rep.errors}
 
+        if target_table_id not in {t.table_id for t in problem.tables}:
+            return {"valid": False, "violations": [f"Target table '{target_table_id}' does not exist."]}
+
         if ev.accepted_plan_version is None:
-            base_assignments = {
+            raw_base = {
                 g.guest_id: g.assigned_table_id
                 for g in problem.guests
                 if g.rsvp_status == RsvpStatus.CONFIRMED and g.assigned_table_id
             }
         else:
             plan = self.store.get_plan(event_id, ev.accepted_plan_version)
-            base_assignments = dict(plan.assignments)
+            raw_base = dict(plan.assignments)
 
-        candidate = dict(base_assignments)
+        candidate = self._sanitize_assignments(raw_base, problem.guests, problem.tables)
         # Allow moving a locked guest explicitly ONLY if unlocked or target matches lock;
         # verifier enforces H6 lock unless lock flag is changed separately.
         candidate[guest_id] = target_table_id
@@ -450,9 +484,12 @@ class EventService:
     ) -> SeatingPlan:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
         guests = self.store.list_all_guests(event_id)
+        tables = self.store.list_tables(event_id)
         guest_map = {g.guest_id: g for g in guests}
         if guest_id not in guest_map:
             raise NotFoundError(f"Guest '{guest_id}' not found.")
+        if target_table_id not in {t.table_id for t in tables}:
+            raise ValidationError(f"Target table '{target_table_id}' does not exist.")
 
         guest = guest_map[guest_id]
         if lock_guest is not None:
@@ -463,15 +500,16 @@ class EventService:
                     f"Guest '{guest.name}' is locked to '{guest.assigned_table_id}'. Unlock before moving."
                 )
 
-        prev_assignments: dict[str, str] = {}
         if ev.accepted_plan_version is not None:
-            prev_assignments = dict(self.store.get_plan(event_id, ev.accepted_plan_version).assignments)
+            raw_prev = dict(self.store.get_plan(event_id, ev.accepted_plan_version).assignments)
         else:
-            prev_assignments = {
+            raw_prev = {
                 g.guest_id: g.assigned_table_id
                 for g in guests
                 if g.rsvp_status == RsvpStatus.CONFIRMED and g.assigned_table_id
             }
+
+        prev_assignments = self._sanitize_assignments(raw_prev, guests, tables)
 
         # Temporarily reflect target table if locking onto new seat
         if lock_guest is True:
@@ -481,7 +519,7 @@ class EventService:
             event_id=ev.event_id,
             event_version=ev.event_version,
             guests=list(guest_map.values()),
-            tables=self.store.list_tables(event_id),
+            tables=tables,
             relationships=self.store.list_relationships(event_id),
             constraints=self.store.list_constraints(event_id),
             weights=ev.weights,
