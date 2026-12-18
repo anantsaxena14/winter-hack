@@ -249,6 +249,7 @@ Resources:
             - Effect: Allow
               Action:
                 - ses:SendEmail
+                - ses:SendRawEmail
               Resource: "*"
       Events:
         HealthRoute:
@@ -332,6 +333,7 @@ Resources:
             - Effect: Allow
               Action:
                 - ses:SendEmail
+                - ses:SendRawEmail
               Resource: "*"
 
   # --- Step Functions Orchestration ---

@@ -11,13 +11,13 @@
 
 ## Overall Implementation Progress
 
-`[███████████████████░] 94%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phases A–F [19%] complete · Phase G Integration/Deploy Pending [3%] · Phase 11 Submission Pending [3%])*
+`[███████████████████░] 97%` *(Expanded Scope: Phases 0–10D Core Platform [75%] + Phases A–G Feature Enhancements, Security & Live AWS Deployment [22%] complete · Phase 11 Documentation & Submission Pending [3%])*
 
-- **Current Phase:** Phase G — Integration Testing, Security Checks and Deployment *(Code, Security & 25-Scenario Matrix Verified; Awaiting `aws login --profile komal` for Live AWS Deploy + Seed)*
-- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%) — **Total Completed: 94%**
-- **Pending Phases:** Phase G (3%), Phase 11 (3%)
-- **Blocked Tasks:** Live AWS deployment (`sam deploy`, Amplify upload, `scripts/seed_demo.py --mode aws`) blocked until user runs `aws login --profile komal --region ap-southeast-2`
-- **Next Action:** Re-authenticate `komal` via `aws login --profile komal --region ap-southeast-2` so Phase G live deployment, demo credential generation, and live E2E verification can complete
+- **Current Phase:** Phase G — Integration Testing, Security Checks and Deployment (Complete) -> Ready for Phase 11
+- **Completed Phases:** Phase 0 (2%), Phase 1 (3%), Phase 2 (4%), Phase 3 (5%), Phase 4 (11%), Phase 5 (6%), Phase 6 (8%), Phase 7 (8%), Phase 8 (6%), Phase 9 (5%), Phase 10A (2%), Phase 10B (5%), Phase 10C (5%), Phase 10D (5%), Phase A (2%), Phase B (4%), Phase C (3%), Phase D (3%), Phase E (4%), Phase F (3%), Phase G (3%) — **Total Completed: 97%**
+- **Pending Phases:** Phase 11 (3%)
+- **Blocked Tasks:** None (Amazon SES account remains in `ap-southeast-2` Sandbox mode `200/day` for unverified recipient addresses)
+- **Next Action:** Await user approval to execute **Phase 11 — Documentation and Hackathon Submission (3%)**
 
 ---
 
@@ -151,12 +151,12 @@
 ### [x] Phase F — Demo Account and Sample Event Seeding (3%)
 - [x] Create idempotent admin seed/reset service (`backend/services/demo_seed.py`) and CLI (`scripts/seed_demo.py`) provisioning dedicated Firebase + DynamoDB demo organizer + isolated `A Winter Wedding` (`420` guests / `42` tables, mixed individual/family invites, pre-generated CP-SAT draft Plan v1, reproducible pending family `FAM-LATE-01`)
 - [x] Enforce strict tenant isolation (`ForbiddenError`), `is_demo` live SES dispatch block, zero hardcoded credentials in repo/frontend, and full unit tests (`test_phase_f_demo_seed.py`: `74 passed in 10.94s`)
-- [ ] Run `scripts/seed_demo.py --mode aws --profile komal` against live AWS once `aws login --profile komal --region ap-southeast-2` session is refreshed
+- [x] Run `scripts/seed_demo.py --mode aws --profile komal` against live AWS once `aws login --profile komal --region ap-southeast-2` session is refreshed (`judge.demo@shaadiseating.example`, UID `demo-judge-winter-wedding`, Event `evt-demo-winter-wedding`, `420` guests, `42` tables, draft Plan v1 `400` seated at `75.45%`)
 
-### [ ] Phase G — Integration Testing, Security Checks and Deployment (3%) *(Blocked on `aws login --profile komal` for live AWS deploy)*
+### [x] Phase G — Integration Testing, Security Checks and Deployment (3%)
 - [x] Execute all 25 required Section 11 enhancement test scenarios across frontend, backend, solver, and SES stubs (`tests/integration/test_phase_g_verification_matrix.py` + `tests/unit/test_phase_[a-f]*.py`)
-- [x] Run `pytest` (`76 passed in 12.76s`), `npm run typecheck && npm run build` (`0` errors, `2070` modules), `npm audit` (`0` vulnerabilities), `pip check` (`0` broken reqs), and `sam validate --lint` (Valid)
-- [ ] Run `scripts/seed_demo.py --mode aws --profile komal`, rebuild & deploy updated SAM stack (`shaadi-seating-dev`) + Amplify frontend (`d1qb2aqi9nou91`), run live AWS E2E checks, and verify demo credentials after `aws login` refresh
+- [x] Run `pytest` (`76 passed in 13.67s`), `npm run typecheck && npm run build` (`0` errors, `2070` modules), `npm audit` (`0` vulnerabilities), `pip check` (`0` broken reqs), and `sam validate --lint` (Valid)
+- [x] Patch `infrastructure/template.yaml` IAM policies (`ses:SendRawEmail` on `ApiFunctionRole` and `WorkflowPersistFunctionRole`) so SESv2 MIME attachment emails succeed in live AWS, deploy `shaadi-seating-dev` (`UPDATE_COMPLETE`, `SES_SENDER_NAME="Shaadi Seating Solver"`), deploy Amplify frontend (`jobId: 6`, `SUCCEED`), verify live E2E (`verify_aws_firebase_e2e.py` Steps 1–11 incl. live `S3 -> SES ACCEPTED_BY_SES`), and verify seeded judge demo API responses
 
 ### [ ] Phase 11 — Documentation and Hackathon Submission (3%)
 
@@ -196,7 +196,7 @@
 | Phase D | Frontend `typecheck` + `build`, `sam validate --lint` & full `pytest` suite (incl. privacy filter, magic-byte S3 template & MIME test-send) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.23s`); 71 passed in 8.60s** |
 | Phase E | Frontend `typecheck` + `build` & full `pytest` suite (incl. batch dispatch, dedup, SES failure retry & delta update tests) | `npm run typecheck && npm run build` & `.\.venv\Scripts\pytest.exe -v` | **0 TS errors; 2070 modules (`3.13s`); 72 passed in 8.24s** |
 | Phase F | Full `pytest` suite (incl. demo seed idempotency, isolation & credential hygiene) + `seed_demo.py --mode local` | `.\.venv\Scripts\pytest.exe -v` & `python scripts/seed_demo.py --mode local --reset` | **74 passed in 10.94s; `A Winter Wedding` (`420` guests, `42` tables, `400` seated draft v1)** |
-| Phase G (Local Verification Gate) | Full 76-test `pytest` suite + frontend build + `pip check` + `npm audit` + `sam validate --lint` | `.\.venv\Scripts\pytest.exe -v`, `npm run build`, `npm audit`, `pip check`, `sam validate --lint` | **76 passed in 12.76s; `2070` modules (`3.21s`); `0` npm/pip issues; Valid SAM template; Live AWS deploy pending `aws login --profile komal`** |
+| Phase G | Full 76-test `pytest` suite + frontend build + `pip check` + `npm audit` + `sam validate --lint` + Live AWS E2E + Amplify `jobId: 6` + Demo Judge AWS Seed | `.\.venv\Scripts\pytest.exe -v`, `sam deploy`, `verify_aws_firebase_e2e.py`, `seed_demo.py --mode aws` | **76 passed in 13.67s; `2070` modules (`3.21s`); `0` npm/pip issues; Valid SAM template; Live `shaadi-seating-dev` & Amplify `SUCCEED`; E2E Steps 1–11 passed (`OPTIMAL`, `ACCEPTED_BY_SES`)** |
 
 ---
 
@@ -214,6 +214,6 @@
 ## Known Limitations
 
 - **Docker not installed locally:** Solved cleanly via cross-platform Linux `manylinux` wheel flags in `infrastructure/package_function.py` and `scripts/build_sam_artifacts.py` (`ortools` + `pydantic` fit within AWS Lambda's `250 MB` limit).
-- **Amplify manual deployment vs Git CI/CD:** Frontend is currently deployed via Amplify manual zip upload (`jobId=1`, `SUCCEED`) with `amplify.yml` and `VITE_*` env vars configured; connecting GitHub OAuth in Amplify Console enables automatic git-push rebuilds.
+- **Amplify manual deployment vs Git CI/CD:** Frontend is deployed via Amplify manual zip upload (`jobId: 6`, `SUCCEED`) with `VITE_*` env vars configured for `btms-88ec2` and API Gateway `dev`; connecting GitHub OAuth in Amplify Console enables automatic git-push rebuilds.
 - **AWS Budget:** Budget alert setup on account `136725693644` should be confirmed by the account owner (`komal`) in AWS Billing & Cost Management.
 - **Git remote push:** Authorized to commit and push to `origin/main` after each completed phase.
