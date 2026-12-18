@@ -21,6 +21,7 @@ const ConstraintsPage = lazy(() => import("@/pages/ConstraintsPage").then(m => (
 const EventsPage = lazy(() => import("@/pages/EventsPage").then(m => ({ default: m.EventsPage })));
 const GuestsPage = lazy(() => import("@/pages/GuestsPage").then(m => ({ default: m.GuestsPage })));
 const HistoryPage = lazy(() => import("@/pages/HistoryPage").then(m => ({ default: m.HistoryPage })));
+const InvitationsPage = lazy(() => import("@/pages/InvitationsPage").then(m => ({ default: m.InvitationsPage })));
 const PlannerPage = lazy(() => import("@/pages/PlannerPage").then(m => ({ default: m.PlannerPage })));
 const ResultsPage = lazy(() => import("@/pages/ResultsPage").then(m => ({ default: m.ResultsPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then(m => ({ default: m.SettingsPage })));
@@ -44,6 +45,7 @@ const VALID_ROUTES: AppRoute[] = [
   "constraints",
   "planner",
   "results",
+  "invitations",
   "history",
   "settings",
 ];
@@ -274,6 +276,8 @@ function SeatingAppContent() {
             onNavigate={navigate}
           />
         );
+      case "invitations":
+        return <InvitationsPage eventId={activeEventId} organizerEmail={session?.email || ""} />;
       case "history":
         return (
           <HistoryPage

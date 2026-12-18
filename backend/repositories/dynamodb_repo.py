@@ -361,6 +361,38 @@ class DynamoEventStore:
             return json.loads(item["payload_json"])
         raise ValueError(f"Unsupported snapshot reference: {ref}")
 
+    # --- Binary Assets (Invitation Templates in S3) ---
+
+    def save_binary_asset(self, key: str, data: bytes, content_type: str) -> str:
+        if not self.s3 or not self.bucket_name:
+            raise RuntimeError("Artifacts S3 bucket is not configured for template uploads.")
+        with_backoff(
+            lambda: self.s3.put_object(
+                Bucket=self.bucket_name,
+                Key=key,
+                Body=data,
+                ContentType=content_type,
+                ServerSideEncryption="AES256",
+            )
+        )
+        return key
+
+    def load_binary_asset(self, key: str) -> tuple[bytes, str]:
+        if not self.s3 or not self.bucket_name:
+            raise RuntimeError("Artifacts S3 bucket is not configured.")
+        try:
+            obj = with_backoff(lambda: self.s3.get_object(Bucket=self.bucket_name, Key=key))
+            return obj["Body"].read(), str(obj.get("ContentType") or "application/octet-stream")
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] in ("NoSuchKey", "404"):
+                raise NotFoundError("Invitation template file was not found in S3.") from exc
+            raise
+
+    def delete_binary_asset(self, key: str) -> None:
+        if not self.s3 or not self.bucket_name or not key:
+            return
+        with_backoff(lambda: self.s3.delete_object(Bucket=self.bucket_name, Key=key))
+
     # --- Idempotency & Jobs ---
 
     def claim_job(self, key: str, job: OptimizationJob) -> str:
@@ -617,6 +649,7 @@ class InMemoryEventStore:
         self.jobs: dict[str, OptimizationJob] = {}
         self.idempotency: dict[tuple[str, str], str] = {}
         self.snapshots: dict[str, dict[str, Any]] = {}
+        self.binary_assets: dict[str, tuple[bytes, str]] = {}
         self.plans: dict[str, dict[int, SeatingPlan]] = {}
         self.audits: dict[str, list[AuditRecord]] = {}
         self.organizers: dict[str, Organizer] = {}
@@ -750,6 +783,21 @@ class InMemoryEventStore:
         if ref not in self.snapshots:
             raise NotFoundError(f"Snapshot '{ref}' not found.")
         return self.snapshots[ref]
+
+    def save_binary_asset(self, key: str, data: bytes, content_type: str) -> str:
+        with self._lock:
+            self.binary_assets[key] = (bytes(data), content_type)
+            return key
+
+    def load_binary_asset(self, key: str) -> tuple[bytes, str]:
+        with self._lock:
+            if key not in self.binary_assets:
+                raise NotFoundError("Invitation template file was not found.")
+            return self.binary_assets[key]
+
+    def delete_binary_asset(self, key: str) -> None:
+        with self._lock:
+            self.binary_assets.pop(key, None)
 
     def claim_job(self, key: str, job: OptimizationJob) -> str:
         with self._lock:

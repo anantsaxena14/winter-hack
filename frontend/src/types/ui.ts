@@ -8,6 +8,7 @@ export type AppRoute =
   | "constraints"
   | "planner"
   | "results"
+  | "invitations"
   | "history"
   | "settings";
 

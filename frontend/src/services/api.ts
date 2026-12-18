@@ -5,7 +5,9 @@ import type {
   EventSummaryDto,
   GuestDto,
   GuestWritePayload,
+  InvitationPreviewDto,
   InvitationReadinessDto,
+  InvitationTemplateStateDto,
   OptimizationJobDto,
   PlanMode,
   RelationshipDto,
@@ -269,4 +271,42 @@ export const seatingApi = {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
     }),
+
+  getInvitationTemplate: (eventId: string) =>
+    apiRequest<InvitationTemplateStateDto>(`/events/${eventId}/invitations/template`),
+
+  updateInvitationTemplate: (eventId: string, updates: Record<string, unknown>) =>
+    apiRequest<InvitationTemplateStateDto>(`/events/${eventId}/invitations/template`, {
+      method: "PATCH",
+      body: JSON.stringify(updates),
+    }),
+
+  uploadCustomTemplate: (
+    eventId: string,
+    payload: { filename: string; content_type: string; data_base64: string }
+  ) =>
+    apiRequest<InvitationTemplateStateDto>(`/events/${eventId}/invitations/template/upload`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCustomTemplate: (eventId: string) =>
+    apiRequest<InvitationTemplateStateDto>(`/events/${eventId}/invitations/template/custom`, {
+      method: "DELETE",
+    }),
+
+  previewInvitation: (eventId: string, targetKey?: string | null) =>
+    apiRequest<InvitationPreviewDto>(`/events/${eventId}/invitations/preview`, {
+      method: "POST",
+      body: JSON.stringify(targetKey ? { target_key: targetKey } : {}),
+    }),
+
+  sendTestInvitation: (eventId: string, toEmail: string, targetKey?: string | null) =>
+    apiRequest<{ email_delivery: EmailDeliveryDto; preview_target: string; is_finalized: boolean }>(
+      `/events/${eventId}/invitations/test-send`,
+      {
+        method: "POST",
+        body: JSON.stringify({ to_email: toEmail, ...(targetKey ? { target_key: targetKey } : {}) }),
+      }
+    ),
 };

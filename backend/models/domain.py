@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -59,6 +59,29 @@ class Organizer(BaseModel):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
+class InvitationTemplateConfig(BaseModel):
+    mode: Literal["DEFAULT", "CUSTOM"] = "DEFAULT"
+    event_time: str = Field(default="6:30 PM IST", max_length=80)
+    venue_address: str = Field(default="", max_length=300)
+    custom_message: str = Field(
+        default="With warm blessings, we look forward to celebrating this winter evening with you and your family.",
+        max_length=600,
+    )
+    arrival_instructions: str = Field(
+        default="Doors open 30 minutes prior to the ceremony. Heated seating and step-free access are coordinated at the welcome desk.",
+        max_length=500,
+    )
+    rsvp_instructions: str = Field(
+        default="Please reach out to the organizer if your attendance or seating needs change.",
+        max_length=300,
+    )
+    custom_template_key: str | None = Field(default=None, max_length=300)
+    custom_template_filename: str | None = Field(default=None, max_length=160)
+    custom_template_content_type: str | None = Field(default=None, max_length=80)
+    custom_template_size_bytes: int | None = Field(default=None, ge=0)
+    updated_at: datetime | None = None
+
+
 class Event(BaseModel):
     event_id: str = Field(min_length=1, max_length=64)
     organizer_id: str = Field(min_length=1, max_length=128)
@@ -70,6 +93,7 @@ class Event(BaseModel):
     accepted_plan_version: int | None = Field(default=None, ge=1)
     finalized_seating_fingerprint: str | None = None
     invitations_sent_count: int = Field(default=0, ge=0)
+    invitation_config: InvitationTemplateConfig = Field(default_factory=InvitationTemplateConfig)
     zones: list[str] = Field(default_factory=lambda: list(DEFAULT_VENUE_ZONES))
     weights: SolverWeights = Field(default_factory=SolverWeights)
     schema_version: int = SCHEMA_VERSION
@@ -122,6 +146,7 @@ __all__ = [
     "Guest",
     "GuestRelationship",
     "IdempotencyRecord",
+    "InvitationTemplateConfig",
     "JobStatus",
     "OptimizationJob",
     "Organizer",

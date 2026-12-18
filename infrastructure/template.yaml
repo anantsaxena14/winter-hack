@@ -113,6 +113,7 @@ Resources:
       LifecycleConfiguration:
         Rules:
           - Id: ExpireSnapshotsAfter7Days
+            Prefix: snapshots/
             Status: Enabled
             ExpirationInDays: 7
       Tags:

@@ -6,6 +6,10 @@ import hashlib
 import os
 import time
 from dataclasses import dataclass
+from email.mime.application import MIMEApplication
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from typing import Any
 
 import boto3
@@ -78,6 +82,7 @@ class EmailService:
         rate_limit_scope: str | None = None,
         rate_limit_max: int = 10,
         rate_limit_window_seconds: int = 900,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> EmailDeliveryResult:
         """Render and send a transactional email safely without raising on SES failure."""
         clean_to = to_email.strip()
@@ -121,19 +126,52 @@ class EmailService:
         subject, html_body, text_body = render_email_template(template_name, merged_ctx)
 
         try:
+            if attachments:
+                root_msg = MIMEMultipart("related")
+                root_msg["Subject"] = subject
+                root_msg["From"] = self._from_address()
+                root_msg["To"] = clean_to
+
+                alt = MIMEMultipart("alternative")
+                alt.attach(MIMEText(text_body, "plain", "utf-8"))
+                alt.attach(MIMEText(html_body, "html", "utf-8"))
+                root_msg.attach(alt)
+
+                for att in attachments:
+                    data = att["data"]
+                    ctype = str(att.get("content_type") or "application/octet-stream")
+                    fname = str(att.get("filename") or "invitation-card")
+                    inline_cid = att.get("inline_cid")
+                    if ctype.startswith("image/"):
+                        subtype = ctype.split("/", 1)[1]
+                        part = MIMEImage(data, _subtype=subtype)
+                        if inline_cid:
+                            part.add_header("Content-ID", f"<{inline_cid}>")
+                            part.add_header("Content-Disposition", "inline", filename=fname)
+                        else:
+                            part.add_header("Content-Disposition", "attachment", filename=fname)
+                    else:
+                        part = MIMEApplication(data, _subtype=ctype.split("/", 1)[-1])
+                        part.add_header("Content-Disposition", "attachment", filename=fname)
+                    root_msg.attach(part)
+
+                content_payload: dict[str, Any] = {"Raw": {"Data": root_msg.as_bytes()}}
+            else:
+                content_payload = {
+                    "Simple": {
+                        "Subject": {"Data": subject, "Charset": "UTF-8"},
+                        "Body": {
+                            "Html": {"Data": html_body, "Charset": "UTF-8"},
+                            "Text": {"Data": text_body, "Charset": "UTF-8"},
+                        },
+                    }
+                }
+
             resp = with_backoff(
                 lambda: self.ses.send_email(
                     FromEmailAddress=self._from_address(),
                     Destination={"ToAddresses": [clean_to]},
-                    Content={
-                        "Simple": {
-                            "Subject": {"Data": subject, "Charset": "UTF-8"},
-                            "Body": {
-                                "Html": {"Data": html_body, "Charset": "UTF-8"},
-                                "Text": {"Data": text_body, "Charset": "UTF-8"},
-                            },
-                        }
-                    },
+                    Content=content_payload,
                 ),
                 max_attempts=3,
                 base_delay_s=0.1,

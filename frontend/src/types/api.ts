@@ -274,3 +274,66 @@ export interface OnboardingCompleteResponse {
   };
   welcome_email: EmailDeliveryDto;
 }
+
+export interface InvitationTemplateConfigDto {
+  mode: "DEFAULT" | "CUSTOM";
+  event_time: string;
+  venue_address: string;
+  custom_message: string;
+  arrival_instructions: string;
+  rsvp_instructions: string;
+  custom_template_key: string | null;
+  custom_template_filename: string | null;
+  custom_template_content_type: string | null;
+  custom_template_size_bytes: number | null;
+  updated_at?: string | null;
+}
+
+export interface InvitationTemplateStateDto {
+  event_id: string;
+  event_version: number;
+  invitation_config: InvitationTemplateConfigDto;
+  has_custom_template: boolean;
+  supported_formats: string[];
+  max_size_bytes: number;
+}
+
+export interface InvitationTargetSummaryDto {
+  target_key: string;
+  kind: "INDIVIDUAL" | "FAMILY";
+  recipient_label: string;
+  recipient_email: string | null;
+  covered_count: number;
+}
+
+export interface InvitationPreviewDto {
+  event_id: string;
+  is_finalized: boolean;
+  plan_version: number | null;
+  mode: "DEFAULT" | "CUSTOM";
+  selected_target: {
+    target_key: string;
+    kind: "INDIVIDUAL" | "FAMILY";
+    recipient_label: string;
+    recipient_email: string | null;
+    covered_guest_ids: string[];
+    rsvp_summary: string;
+    seating_rows: Array<{
+      guest_id: string;
+      guest_name: string;
+      table_name: string;
+      zone: string;
+      arrival_hint?: string;
+    }>;
+  };
+  available_targets: InvitationTargetSummaryDto[];
+  subject: string;
+  html_body: string;
+  text_body: string;
+  custom_asset: {
+    filename: string | null;
+    content_type: string | null;
+    data_url: string;
+  } | null;
+  warnings: string[];
+}

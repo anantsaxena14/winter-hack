@@ -23,6 +23,7 @@ from backend.repositories.dynamodb_repo import (
 from backend.services.email_service import EmailService
 from backend.services.event_service import EventService
 from backend.services.firebase_auth import FirebaseAuthError, FirebaseAuthService, VerifiedFirebaseUser
+from backend.services.invitation_service import InvitationService
 from backend.services.observability import (
     MAX_REQUEST_BODY_BYTES,
     error_response,
@@ -110,16 +111,16 @@ def _get_header(event: dict[str, Any], name: str) -> str | None:
     return None
 
 
-def _parse_body(event: dict[str, Any]) -> dict[str, Any]:
+def _parse_body(event: dict[str, Any], max_bytes: int = MAX_REQUEST_BODY_BYTES) -> dict[str, Any]:
     raw_body = event.get("body") or ""
     if not raw_body:
         return {}
     if event.get("isBase64Encoded"):
         raw_bytes = base64.b64decode(raw_body)
-        if len(raw_bytes) > MAX_REQUEST_BODY_BYTES:
+        if len(raw_bytes) > max_bytes:
             raise OverflowError("Request payload exceeds maximum allowed size.")
         raw_body = raw_bytes.decode("utf-8")
-    elif len(raw_body.encode("utf-8")) > MAX_REQUEST_BODY_BYTES:
+    elif len(raw_body.encode("utf-8")) > max_bytes:
         raise OverflowError("Request payload exceeds maximum allowed size.")
     data = json.loads(raw_body)
     if not isinstance(data, dict):
@@ -214,6 +215,7 @@ def handle_api_request(
     organizer_id = caller.uid
     ev_svc = EventService(active_store)
     op_svc = opt_service or OptimizationService(active_store, email_service=email_svc)
+    inv_svc = InvitationService(active_store, email_service=email_svc)
     query = event.get("queryStringParameters") or {}
 
     try:
@@ -585,6 +587,46 @@ def handle_api_request(
                             lock_guest=body.get("lock_guest"),
                         )
                         return json_response(200, plan.model_dump(mode="json"), origin=origin)
+
+            if sub == "invitations":
+                if len(segments) == 4 and segments[3] == "template":
+                    if method == "GET":
+                        return json_response(200, inv_svc.get_template_state(event_id, organizer_id), origin=origin)
+                    if method == "PATCH":
+                        res = inv_svc.update_template_config(event_id, organizer_id, _parse_body(event))
+                        return json_response(200, res, origin=origin)
+                if len(segments) == 5 and segments[3] == "template":
+                    if segments[4] == "upload" and method == "POST":
+                        body = _parse_body(event, max_bytes=4_500_000)
+                        res = inv_svc.upload_custom_template(
+                            event_id,
+                            organizer_id,
+                            filename=str(body.get("filename") or "invitation"),
+                            content_type=body.get("content_type"),
+                            data_base64=str(body.get("data_base64") or ""),
+                        )
+                        return json_response(200, res, origin=origin)
+                    if segments[4] == "asset" and method == "GET":
+                        return json_response(200, inv_svc.get_custom_template_asset(event_id, organizer_id), origin=origin)
+                    if segments[4] == "custom" and method == "DELETE":
+                        return json_response(200, inv_svc.delete_custom_template(event_id, organizer_id), origin=origin)
+                if len(segments) == 4 and segments[3] == "preview" and method == "POST":
+                    body = _parse_body(event)
+                    res = inv_svc.preview_invitation(
+                        event_id,
+                        organizer_id,
+                        target_key=body.get("target_key"),
+                    )
+                    return json_response(200, res, origin=origin)
+                if len(segments) == 4 and segments[3] == "test-send" and method == "POST":
+                    body = _parse_body(event)
+                    res = inv_svc.send_test_invitation(
+                        event_id,
+                        organizer_id,
+                        to_email=str(body.get("to_email") or org_profile.email),
+                        target_key=body.get("target_key"),
+                    )
+                    return json_response(200, res, origin=origin)
 
             if sub == "invitations" and len(segments) == 4 and segments[3] == "send" and method == "POST":
                 ev = active_store.get_event(event_id, organizer_id=organizer_id)
