@@ -102,7 +102,7 @@ export const seatingApi = {
 
   createGuest: (eventId: string, guest: GuestWritePayload) =>
     apiRequest<{ guest: GuestDto; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
-      `/events/${eventId}/guests`,
+      `/events/${eventId}/guests?include_readiness=false`,
       {
         method: "POST",
         body: JSON.stringify(guest),
@@ -111,7 +111,7 @@ export const seatingApi = {
 
   patchGuest: (eventId: string, guestId: string, patch: GuestWritePayload) =>
     apiRequest<{ guest: GuestDto; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
-      `/events/${eventId}/guests/${guestId}`,
+      `/events/${eventId}/guests/${guestId}?include_readiness=false`,
       {
         method: "PATCH",
         body: JSON.stringify(patch),
@@ -120,7 +120,7 @@ export const seatingApi = {
 
   deleteGuest: (eventId: string, guestId: string) =>
     apiRequest<{ deleted: string; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
-      `/events/${eventId}/guests/${guestId}`,
+      `/events/${eventId}/guests/${guestId}?include_readiness=false`,
       {
         method: "DELETE",
       }
@@ -142,7 +142,7 @@ export const seatingApi = {
 
   importGuestsCsv: (eventId: string, csv: string) =>
     apiRequest<{ imported_count: number; event_version: number; invitation_readiness?: InvitationReadinessDto }>(
-      `/events/${eventId}/guests/import`,
+      `/events/${eventId}/guests/import?include_readiness=false`,
       {
         method: "POST",
         body: JSON.stringify({ csv }),
@@ -161,6 +161,12 @@ export const seatingApi = {
     apiRequest<{ table: TableDto; event_version: number }>(`/events/${eventId}/tables`, {
       method: "POST",
       body: JSON.stringify(table),
+    }),
+
+  arrangeTables: (eventId: string, tableIds: string[]) =>
+    apiRequest<{ moved: number; event_version: number }>(`/events/${eventId}/tables/arrange`, {
+      method: "POST",
+      body: JSON.stringify({ table_ids: tableIds }),
     }),
 
   patchTable: (eventId: string, tableId: string, patch: Partial<TableDto>) =>

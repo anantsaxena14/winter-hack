@@ -398,6 +398,7 @@ def handle_api_request(
             sub = segments[2]
 
             if sub == "guests":
+                include_readiness = query.get("include_readiness") != "false"
                 if len(segments) == 3:
                     if method == "GET":
                         limit = int(query.get("limit", 200))
@@ -408,17 +409,18 @@ def handle_api_request(
                         )
                     if method == "POST":
                         body = _parse_body(event)
-                        guest, ver = ev_svc.upsert_guest(
+                        guest, ver, readiness = ev_svc.save_guest(
                             event_id,
                             organizer_id,
                             body,
+                            include_readiness=include_readiness,
                             enforce_email_validation=bool(body.get("enforce_email_validation", False)),
                             save_as_draft=bool(body.get("save_as_draft", False)),
                         )
-                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
                         return json_response(
                             201,
-                            {"guest": guest.model_dump(mode="json"), "event_version": ver, "invitation_readiness": readiness},
+                            {"guest": guest.model_dump(mode="json"), "event_version": ver,
+                             **({"invitation_readiness": readiness} if include_readiness else {})},
                             origin=origin,
                         )
                 if len(segments) == 4:
@@ -428,7 +430,8 @@ def handle_api_request(
                     if segments[3] == "import" and method == "POST":
                         body = _parse_body(event)
                         res = ev_svc.import_guests_csv(event_id, organizer_id, str(body.get("csv", "")))
-                        res["invitation_readiness"] = ev_svc.get_invitation_readiness(event_id, organizer_id)
+                        if include_readiness:
+                            res["invitation_readiness"] = ev_svc.get_invitation_readiness(event_id, organizer_id)
                         return json_response(200, res, origin=origin)
                     if segments[3] == "export" and method == "GET":
                         csv_data = ev_svc.export_guests_csv(event_id, organizer_id)
@@ -445,26 +448,28 @@ def handle_api_request(
                     if method == "PATCH":
                         body = _parse_body(event)
                         body["guest_id"] = guest_id
-                        guest, ver = ev_svc.upsert_guest(
+                        guest, ver, readiness = ev_svc.save_guest(
                             event_id,
                             organizer_id,
                             body,
                             merge_existing=True,
+                            include_readiness=include_readiness,
                             enforce_email_validation=bool(body.get("enforce_email_validation", False)),
                             save_as_draft=bool(body.get("save_as_draft", False)),
                         )
-                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
                         return json_response(
                             200,
-                            {"guest": guest.model_dump(mode="json"), "event_version": ver, "invitation_readiness": readiness},
+                            {"guest": guest.model_dump(mode="json"), "event_version": ver,
+                             **({"invitation_readiness": readiness} if include_readiness else {})},
                             origin=origin,
                         )
                     if method == "DELETE":
                         ver = ev_svc.delete_guest(event_id, organizer_id, guest_id)
-                        readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
                         return json_response(
                             200,
-                            {"deleted": guest_id, "event_version": ver, "invitation_readiness": readiness},
+                            {"deleted": guest_id, "event_version": ver,
+                             **({"invitation_readiness": ev_svc.get_invitation_readiness(event_id, organizer_id)}
+                                if include_readiness else {})},
                             origin=origin,
                         )
 
@@ -490,9 +495,12 @@ def handle_api_request(
                     return json_response(200, {"deleted": segments[3], "event_version": ver}, origin=origin)
 
             if sub == "tables":
+                if len(segments) == 4 and segments[3] == "arrange" and method == "POST":
+                    result = ev_svc.arrange_tables(event_id, organizer_id, _parse_body(event).get("table_ids"))
+                    return json_response(200, result, origin=origin)
                 if len(segments) == 3 and method == "GET":
                     active_store.get_event(event_id, organizer_id=organizer_id)
-                    tables = active_store.list_tables(event_id)
+                    tables = ev_svc.planner_tables(event_id)
                     return json_response(200, {"items": [t.model_dump(mode="json") for t in tables]}, origin=origin)
                 if len(segments) == 3 and method == "POST":
                     table, ver = ev_svc.upsert_table(event_id, organizer_id, _parse_body(event))

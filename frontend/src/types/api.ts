@@ -129,6 +129,8 @@ export interface TableDto {
   is_accessible: boolean;
   is_vip_only: boolean;
   allowed_group_ids: string[];
+  creation_order?: number | null;
+  grid_order?: number | null;
   x: number;
   y: number;
   is_available: boolean;

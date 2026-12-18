@@ -12,6 +12,11 @@ import boto3
 
 from backend.models.domain import (
     AuditRecord,
+    Event,
+    Guest,
+    GuestRelationship,
+    SeatingConstraint,
+    Table,
     JobStatus,
     OptimizationJob,
     PlanMode,
@@ -38,6 +43,7 @@ from solver.diagnostics.verifier import compute_disruption_metrics, verify_solut
 from solver.models import SolverProblem
 
 StoreType = DynamoEventStore | InMemoryEventStore
+EventInputs = tuple[list[Guest], list[Table], list[GuestRelationship], list[SeatingConstraint]]
 WorkflowStarter = Callable[[str, dict[str, Any]], str]
 
 
@@ -83,14 +89,10 @@ class OptimizationService:
             raise ValidationError("Idempotency-Key header is required.")
 
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        prefetched = None
         if ev.accepted_plan_version is not None:
-            guests_now = self.store.list_all_guests(event_id)
-            tables_now = self.store.list_tables(event_id)
-            rels_now = self.store.list_relationships(event_id)
-            cons_now = self.store.list_constraints(event_id)
-            current_fp = compute_seating_input_fingerprint(
-                guests_now, tables_now, rels_now, cons_now, ev.weights
-            )
+            prefetched = self._read_inputs(event_id)
+            current_fp = compute_seating_input_fingerprint(*prefetched, ev.weights)
             seating_changed = (
                 ev.finalized_seating_fingerprint is not None
                 and current_fp != ev.finalized_seating_fingerprint
@@ -110,17 +112,25 @@ class OptimizationService:
                 raise ConflictError("Idempotency key belongs to another event.")
             return existing, True
         try:
-            return self._launch(ev, job, allow_partial, time_limit_seconds)
+            return self._launch(ev, job, allow_partial, time_limit_seconds, prefetched)
         except Exception:
             self.store.update_job(job, JobStatus.FAILED, "Unable to start optimization")
             raise
 
-    def _launch(self, ev, job: OptimizationJob, allow_partial: bool, time_limit_seconds: float):
+    def _read_inputs(self, event_id: str) -> EventInputs:
+        return (
+            self.store.list_all_guests(event_id),
+            self.store.list_tables(event_id),
+            self.store.list_relationships(event_id),
+            self.store.list_constraints(event_id),
+        )
+
+    def _launch(
+        self, ev: Event, job: OptimizationJob, allow_partial: bool,
+        time_limit_seconds: float, prefetched: EventInputs | None = None,
+    ) -> tuple[OptimizationJob, bool]:
         event_id, candidate_job_id, mode = job.event_id, job.job_id, job.mode
-        guests = self.store.list_all_guests(event_id)
-        tables = self.store.list_tables(event_id)
-        relationships = self.store.list_relationships(event_id)
-        constraints = self.store.list_constraints(event_id)
+        guests, tables, relationships, constraints = prefetched or self._read_inputs(event_id)
 
         previous_assignments: dict[str, str] = {}
         if ev.accepted_plan_version is not None:
@@ -143,11 +153,11 @@ class OptimizationService:
             time_limit_seconds=min(max(float(time_limit_seconds), 1.0), 45.0),
         )
 
-        snapshot_ref = self.store.save_snapshot(
+        snapshot_ref = self.store.save_snapshot_json(
             event_id,
             candidate_job_id,
             "input",
-            problem.model_dump(mode="json", exclude_defaults=True),
+            problem.model_dump_json(exclude_defaults=True),
         )
 
         job.input_snapshot_ref = snapshot_ref
@@ -223,8 +233,7 @@ class OptimizationService:
                     "plan_version": job.resulting_plan_version}
         self.store.update_job(job, JobStatus.VALIDATING, "Validating event snapshot and relationships")
 
-        raw_prob = self.store.load_snapshot(snapshot_ref)
-        problem = SolverProblem.model_validate(raw_prob)
+        problem = SolverProblem.model_validate_json(self.store.load_snapshot_json(snapshot_ref))
 
         val_report = validate_problem_input(problem)
         if not val_report.is_valid:
@@ -273,8 +282,7 @@ class OptimizationService:
         mode = job.mode
         self.store.update_job(job, JobStatus.SOLVING, "Running OR-Tools CP-SAT optimization engine")
 
-        raw_prob = self.store.load_snapshot(snapshot_ref)
-        problem = SolverProblem.model_validate(raw_prob)
+        problem = SolverProblem.model_validate_json(self.store.load_snapshot_json(snapshot_ref))
 
         from solver.engine import SolveOptions, solve_seating
         from solver.incremental.reoptimizer import solve_incremental
@@ -283,11 +291,11 @@ class OptimizationService:
             plan = solve_incremental(problem, SolveOptions(plan_version=1, mode=mode))
         else:
             plan = solve_seating(problem, SolveOptions(plan_version=1, mode=mode))
-        result_ref = self.store.save_snapshot(
+        result_ref = self.store.save_snapshot_json(
             event_id,
             job_id,
             "result",
-            plan.model_dump(mode="json"),
+            plan.model_dump_json(),
         )
         log_event(
             "info",
@@ -331,8 +339,8 @@ class OptimizationService:
             log_event("warning", "optimization_stale_discarded", event_id=event_id, job_id=job_id)
             return {**payload, "outcome": "STALE"}
 
-        problem = SolverProblem.model_validate(self.store.load_snapshot(snapshot_ref))
-        plan = SeatingPlan.model_validate(self.store.load_snapshot(result_ref))
+        problem = SolverProblem.model_validate_json(self.store.load_snapshot_json(snapshot_ref))
+        plan = SeatingPlan.model_validate_json(self.store.load_snapshot_json(result_ref))
 
         if plan.solver_status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE):
             ver = verify_solution(problem, plan.assignments, allow_partial=problem.allow_partial)

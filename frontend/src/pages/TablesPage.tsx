@@ -5,22 +5,6 @@ import { TableListSkeleton } from "@/components/Skeletons";
 import { useTableMutations, useTables } from "@/hooks/useSeatingApi";
 import type { SeatingPlanDto, TableDto } from "@/types/api";
 
-function findNextAvailableSlot(existingTables: TableDto[]): { x: number; y: number } {
-  const COLS = 7;
-  const START_X = 100;
-  const START_Y = 100;
-  const STEP = 140;
-  for (let idx = 0; idx < existingTables.length + COLS * 2; idx++) {
-    const x = START_X + (idx % COLS) * STEP;
-    const y = START_Y + Math.floor(idx / COLS) * STEP;
-    const occupied = existingTables.some(
-      (t) => Math.abs(t.x - x) < 110 && Math.abs(t.y - y) < 110
-    );
-    if (!occupied) return { x, y };
-  }
-  const rows = Math.ceil((existingTables.length + 1) / COLS);
-  return { x: START_X, y: START_Y + rows * STEP };
-}
 
 function nextTableId(existingTables: TableDto[]): string {
   const used = new Set(existingTables.map((t) => t.table_id));
@@ -54,11 +38,8 @@ export function TablesPage({
   const [capacity, setCapacity] = useState("");
   const [wcCapacity, setWcCapacity] = useState("");
   const [warmth, setWarmth] = useState("");
-  const [posX, setPosX] = useState("");
-  const [posY, setPosY] = useState("");
   const [isVipOnly, setIsVipOnly] = useState(false);
 
-  const nextSlot = findNextAvailableSlot(tables);
 
   const occByTable: Record<string, number> = {};
   if (activePlan) {
@@ -79,8 +60,6 @@ export function TablesPage({
         zone,
         warmth_rating: Math.min(5, Math.max(1, Number(warmth || 4))),
         is_vip_only: isVipOnly,
-        x: posX.trim() ? Math.max(60, Number(posX)) : nextSlot.x,
-        y: posY.trim() ? Math.max(60, Number(posY)) : nextSlot.y,
       },
       {
         onSuccess: () => {
@@ -89,8 +68,6 @@ export function TablesPage({
           setCapacity("");
           setWcCapacity("");
           setWarmth("");
-          setPosX("");
-          setPosY("");
           setIsVipOnly(false);
         },
       }
@@ -143,7 +120,7 @@ export function TablesPage({
                 <div>
                   <h2 className="font-semibold text-[var(--color-text-primary)]">{t.name}</h2>
                   <p className="text-xs text-[var(--color-text-secondary)]">
-                    {t.table_id} · {t.zone} · ({Math.round(t.x)}, {Math.round(t.y)})
+                    {t.table_id} · {t.zone}
                   </p>
                 </div>
                 <button
@@ -251,19 +228,7 @@ export function TablesPage({
               <input id="t-warm" type="number" min={1} max={5} placeholder="4" value={warmth} onChange={(e) => setWarmth(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
             </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label htmlFor="t-x" className="text-xs font-medium">Canvas X (optional)</label>
-              <input id="t-x" type="number" min={60} placeholder={String(nextSlot.x)} value={posX} onChange={(e) => setPosX(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="t-y" className="text-xs font-medium">Canvas Y (optional)</label>
-              <input id="t-y" type="number" min={60} placeholder={String(nextSlot.y)} value={posY} onChange={(e) => setPosY(e.target.value)} className="w-full h-9 px-2.5 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] text-sm" />
-            </div>
-          </div>
-          <p className="text-[11px] text-[var(--color-text-muted)]">
-            Leave X/Y blank to automatically place this table in the next open venue grid slot ({nextSlot.x}, {nextSlot.y}).
-          </p>
+          <p className="text-xs text-[var(--color-text-muted)]">This table will take slot {tables.length + 1}. Drag tables in the planner to reorder them.</p>
           <label className="flex items-center gap-2 text-xs cursor-pointer">
             <input type="checkbox" checked={isVipOnly} onChange={(e) => setIsVipOnly(e.target.checked)} />
             VIP-Only Table

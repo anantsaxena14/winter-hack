@@ -127,6 +127,7 @@ export function useDeleteLatestPlan(eventId: string | null) {
 export function useGuestMutations(eventId: string | null) {
   const qc = useQueryClient();
   const key = ["guests", eventId];
+  const invalidateGuests = useInvalidateEvent(eventId, "guests");
   const invalidate = useInvalidateEvent(eventId, "guests", "guest-readiness", "relationships");
   return {
     createGuest: useMutation({
@@ -157,7 +158,12 @@ export function useGuestMutations(eventId: string | null) {
     setFamilyRepresentative: useMutation({
       mutationFn: ({ familyId, guestId }: { familyId: string; guestId: string }) =>
         seatingApi.setFamilyRepresentative(eventId!, familyId, guestId),
-      onSuccess: invalidate,
+      onSuccess: async ({ invitation_readiness }) => {
+        const readinessKey = ["guest-readiness", eventId];
+        await qc.cancelQueries({ queryKey: readinessKey });
+        qc.setQueryData(readinessKey, invitation_readiness);
+        invalidateGuests();
+      },
     }),
     importCsv: useMutation({
       mutationFn: (csv: string) => seatingApi.importGuestsCsv(eventId!, csv),

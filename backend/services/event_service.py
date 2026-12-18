@@ -83,26 +83,32 @@ class EventService:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
         all_guests = self.store.list_all_guests(event_id)
         tables = self.store.list_tables(event_id)
-        relationships = self.store.list_relationships(event_id)
-        constraints = self.store.list_constraints(event_id)
-        plans = self.store.list_plans(event_id, limit=5, include_deleted=False)
+        plans = self.store.list_plans(event_id, limit=1, include_deleted=False)
         latest_plan = plans[0] if plans else None
 
         active_plan: SeatingPlan | None = None
         if ev.accepted_plan_version is not None:
-            try:
-                cand = self.store.get_plan(event_id, ev.accepted_plan_version)
-                if not cand.is_deleted:
-                    active_plan = cand
-            except NotFoundError:
-                active_plan = None
+            if latest_plan and latest_plan.plan_version == ev.accepted_plan_version:
+                active_plan = latest_plan
+            else:
+                try:
+                    candidate = self.store.get_plan(event_id, ev.accepted_plan_version)
+                    if not candidate.is_deleted:
+                        active_plan = candidate
+                except NotFoundError:
+                    pass
 
-        confirmed_guests = [g for g in all_guests if g.rsvp_status == RsvpStatus.CONFIRMED]
-        confirmed = len(confirmed_guests)
-        confirmed_ids = {g.guest_id for g in confirmed_guests}
+        confirmed_ids = set()
+        pending = cancelled = 0
+        for g in all_guests:
+            if g.rsvp_status == RsvpStatus.CONFIRMED:
+                confirmed_ids.add(g.guest_id)
+            elif g.rsvp_status == RsvpStatus.PENDING:
+                pending += 1
+            elif g.rsvp_status == RsvpStatus.CANCELLED:
+                cancelled += 1
+        confirmed = len(confirmed_ids)
         table_ids = {t.table_id for t in tables}
-        pending = sum(g.rsvp_status == RsvpStatus.PENDING for g in all_guests)
-        cancelled = sum(g.rsvp_status == RsvpStatus.CANCELLED for g in all_guests)
         avail_seats = sum(t.capacity for t in tables if t.is_available)
         if active_plan:
             active_assignments = {
@@ -111,19 +117,14 @@ class EventService:
                 if gid in confirmed_ids and tid in table_ids
             }
             assigned_count = len(active_assignments)
-            active_plan_payload = active_plan.model_dump(mode="json")
+            active_plan_payload = active_plan.model_dump(mode="json", exclude={"assignments"})
             active_plan_payload["assignments"] = active_assignments
         else:
             assigned_count = sum(
-                1
-                for g in confirmed_guests
-                if g.assigned_table_id and g.assigned_table_id in table_ids
+                1 for g in all_guests if g.guest_id in confirmed_ids and g.assigned_table_id in table_ids
             )
             active_plan_payload = None
 
-        current_fp = compute_seating_input_fingerprint(
-            all_guests, tables, relationships, constraints, ev.weights
-        )
         seating_changed = False
         if ev.accepted_plan_version is None:
             if latest_plan is None:
@@ -137,6 +138,11 @@ class EventService:
                 recommended_mode = "INITIAL"
                 lifecycle_msg = f"Draft Plan v{latest_plan.plan_version} is available for review, regeneration, or finalization."
         else:
+            # The fingerprint is only meaningful (and only computed) once a plan has been finalized.
+            current_fp = compute_seating_input_fingerprint(
+                all_guests, tables, self.store.list_relationships(event_id),
+                self.store.list_constraints(event_id), ev.weights
+            )
             seating_changed = (
                 ev.finalized_seating_fingerprint is not None
                 and current_fp != ev.finalized_seating_fingerprint
@@ -234,16 +240,31 @@ class EventService:
         enforce_email_validation: bool = False,
         save_as_draft: bool = False,
     ) -> tuple[Guest, int]:
+        guest, version, _ = self.save_guest(
+            event_id, organizer_id, payload, merge_existing, enforce_email_validation, save_as_draft,
+            include_readiness=False,
+        )
+        return guest, version
+
+    def save_guest(
+        self,
+        event_id: str,
+        organizer_id: str,
+        payload: dict[str, Any],
+        merge_existing: bool = False,
+        enforce_email_validation: bool = False,
+        save_as_draft: bool = False,
+        *,
+        include_readiness: bool,
+    ) -> tuple[Guest, int, dict[str, Any] | None]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        all_guests = self.store.list_all_guests(event_id)
-        existing_map = {g.guest_id: g for g in all_guests}
         data = {
             k: v
             for k, v in payload.items()
             if k not in {"enforce_email_validation", "save_as_draft"}
         }
         if merge_existing and data.get("guest_id"):
-            existing = existing_map.get(str(data["guest_id"])) or self.store.get_guest(event_id, data["guest_id"])
+            existing = self.store.get_guest(event_id, data["guest_id"])
             if not existing:
                 raise NotFoundError(f"Guest '{data['guest_id']}' not found.")
             merged = existing.model_dump()
@@ -251,7 +272,13 @@ class EventService:
             data = merged
         guest = Guest.model_validate(data)
 
-        if enforce_email_validation and not save_as_draft:
+        needs_email_check = enforce_email_validation and not save_as_draft
+        needs_rep_demotion = bool(guest.is_family_representative and guest.family_id)
+        needs_family = guest.family_id and not guest.invite_individually and guest.rsvp_status != RsvpStatus.CANCELLED
+        needs_list = include_readiness or needs_rep_demotion or (needs_email_check and needs_family)
+        all_guests = self.store.list_all_guests(event_id) if needs_list else []
+
+        if needs_email_check:
             required, reason = evaluate_guest_email_requirement(guest, all_guests)
             if required and not is_valid_email(guest.email):
                 raise ValidationError(reason)
@@ -269,7 +296,13 @@ class EventService:
 
         updated_ev = self.store.commit_edit(ev, to_commit)
         self._audit(event_id, organizer_id, "UPSERT_GUEST", f"Updated guest {guest.guest_id}", ev.event_version, updated_ev.event_version)
-        return guest, updated_ev.event_version
+        readiness = None
+        if include_readiness:
+            # Preserve repository order for fallback family representatives.
+            merged_guests = {g.guest_id: g for g in all_guests}
+            merged_guests.update((g.guest_id, g) for g in to_commit)
+            readiness = evaluate_event_invitation_readiness([merged_guests[k] for k in sorted(merged_guests)])
+        return guest, updated_ev.event_version, readiness
 
     def set_family_representative(
         self,
@@ -333,12 +366,11 @@ class EventService:
 
     def delete_guest(self, event_id: str, organizer_id: str, guest_id: str) -> int:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
-        self.store.delete_guest(event_id, guest_id)
-        # Clean up dangling relationships pointing to deleted guest
-        for rel in self.store.list_relationships(event_id):
-            if rel.guest_a_id == guest_id or rel.guest_b_id == guest_id:
-                self.store.delete_relationship(event_id, rel.rel_id)
-        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        related = tuple(
+            rel.rel_id for rel in self.store.list_relationships(event_id)
+            if guest_id in (rel.guest_a_id, rel.guest_b_id)
+        )
+        updated_ev = self.store.commit_edit(ev, [], delete_guest_id=guest_id, delete_rel_ids=related)
         self._audit(event_id, organizer_id, "DELETE_GUEST", f"Deleted guest {guest_id}", ev.event_version, updated_ev.event_version)
         return updated_ev.event_version
 
@@ -375,21 +407,76 @@ class EventService:
         updated_ev = self.store.bump_event_version(event_id, ev.event_version)
         return updated_ev.event_version
 
+    @staticmethod
+    def _grid_position(index: int) -> tuple[int, int]:
+        return 100 + (index % 7) * 140, 125 + (index // 7) * 145
+
+    def planner_tables(self, event_id: str) -> list[Table]:
+        # Legacy numbered tables predate creation metadata. Use their sequence,
+        # then row-major position for unnumbered legacy cards.
+        def order(t: Table):
+            if t.grid_order is not None:
+                return (0, t.grid_order, t.table_id)
+            if t.creation_order is not None:
+                return (3, t.creation_order, t.table_id)
+            number = t.table_id.removeprefix("T-")
+            if number.isdecimal():
+                return (1, int(number), t.table_id)
+            return (2, t.y, t.x, t.table_id)
+
+        result = []
+        ordered = sorted(self.store.list_tables(event_id), key=order)
+        for i, table in enumerate(ordered):
+            x, y = self._grid_position(i)
+            # Preserve inferred order when the first drag overwrites old coordinates.
+            created = table.creation_order if table.creation_order is not None else i - len(ordered)
+            result.append(table.model_copy(update={"x": x, "y": y, "creation_order": created}))
+        return result
+
     def upsert_table(self, event_id: str, organizer_id: str, payload: dict[str, Any], merge_existing: bool = False) -> tuple[Table, int]:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)
         data = dict(payload)
+        data.pop("creation_order", None)
+        data.pop("grid_order", None)
+        existing = self.store.get_table(event_id, data["table_id"]) if data.get("table_id") else None
         if merge_existing and data.get("table_id"):
-            existing = next((t for t in self.store.list_tables(event_id) if t.table_id == data["table_id"]), None)
             if not existing:
                 raise NotFoundError(f"Table '{data['table_id']}' not found.")
             merged = existing.model_dump()
             merged.update(data)
             data = merged
+        if existing:
+            data.update(creation_order=existing.creation_order, grid_order=existing.grid_order)
+            data.setdefault("x", existing.x)
+            data.setdefault("y", existing.y)
+        else:
+            x, y = self._grid_position(len(self.store.list_tables(event_id)))
+            data.update(creation_order=ev.event_version + 1, x=x, y=y)
         table = Table.model_validate(data)
-        self.store.put_table(event_id, table)
-        updated_ev = self.store.bump_event_version(event_id, ev.event_version)
+        updated_ev = self.store.commit_edit(ev, [], tables=[table])
         self._audit(event_id, organizer_id, "UPSERT_TABLE", f"Updated table {table.table_id}", ev.event_version, updated_ev.event_version)
         return table, updated_ev.event_version
+
+    def arrange_tables(self, event_id: str, organizer_id: str, table_ids: list[str]) -> dict[str, int]:
+        """Apply the planner's requested table order in one versioned edit."""
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        if not isinstance(table_ids, list) or not all(isinstance(tid, str) for tid in table_ids):
+            raise ValidationError("table_ids must be an ordered list of table IDs.")
+        tables = {t.table_id: t for t in self.planner_tables(event_id)}
+        if len(table_ids) != len(tables) or set(table_ids) != tables.keys():
+            raise ValidationError("The table list changed or contains duplicates. Refresh and retry.")
+        changed = []
+        for i, tid in enumerate(table_ids):
+            table = tables[tid]
+            x, y = self._grid_position(i)
+            if (table.x, table.y, table.grid_order) != (x, y, i):
+                changed.append(table.model_copy(update={"x": x, "y": y, "grid_order": i}))
+        if not changed:
+            return {"moved": 0, "event_version": ev.event_version}
+        updated = self.store.commit_edit(ev, [], tables=changed)
+        self._audit(event_id, organizer_id, "ARRANGE_TABLES", f"Arranged {len(changed)} tables",
+                    ev.event_version, updated.event_version)
+        return {"moved": len(changed), "event_version": updated.event_version}
 
     def delete_table(self, event_id: str, organizer_id: str, table_id: str) -> int:
         ev = self.store.get_event(event_id, organizer_id=organizer_id)

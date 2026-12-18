@@ -4,6 +4,8 @@ import {
   DragOverlay,
   KeyboardSensor,
   PointerSensor,
+  pointerWithin,
+  rectIntersection,
   useDraggable,
   useDroppable,
   useSensor,
@@ -36,7 +38,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, SectionHeader } from "@/components/Primitives";
 import { PlannerSkeleton } from "@/components/Skeletons";
-import { useGuestMutations, useGuests, usePlans, useTableMutations, useTables } from "@/hooks/useSeatingApi";
+import { useGuestMutations, useGuests, usePlans, useTables } from "@/hooks/useSeatingApi";
 import { seatingApi } from "@/services/api";
 import type { GuestDto, SeatingPlanDto, TableDto } from "@/types/api";
 
@@ -110,16 +112,24 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
   isSelected,
   isChanged,
   onSelect,
+  saving,
 }: {
   table: TableDto;
   occupants: GuestDto[];
   isSelected: boolean;
   isChanged: boolean;
   onSelect: (id: string) => void;
+  saving: boolean;
 }) {
   const { isOver, setNodeRef } = useDroppable({
     id: table.table_id,
     data: { table },
+  });
+
+  const drag = useDraggable({
+    id: `table:${table.table_id}`,
+    data: { dragTable: table },
+    disabled: saving,
   });
 
   const wcUsed = occupants.filter((g) => g.requires_wheelchair).length;
@@ -128,11 +138,12 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
 
   return (
     <button
-      ref={setNodeRef}
+      ref={(node) => { setNodeRef(node); drag.setNodeRef(node); }}
+      onPointerDown={event => drag.listeners?.onPointerDown(event)}
+      aria-label={`Select or move ${table.name}, ${occupants.length} of ${table.capacity} seats`}
       type="button"
       onClick={() => onSelect(table.table_id)}
-      style={{ left: `${table.x}px`, top: `${table.y}px` }}
-      className={`absolute w-32 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center p-2.5 rounded-[var(--radius-lg)] border transition-all duration-150 cursor-pointer text-center ${
+      className={`relative w-32 h-[132px] flex flex-col items-center p-2.5 rounded-[var(--radius-lg)] border transition-colors duration-150 cursor-grab active:cursor-grabbing text-center ${drag.isDragging ? "opacity-40" : ""} ${
         isOver
           ? "bg-[var(--color-surface-sage)] border-[var(--color-sage-strong)] ring-2 ring-[var(--color-sage)] scale-105 z-20"
           : isSelected
@@ -142,6 +153,9 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
               : "bg-[var(--color-surface)] border-[var(--color-border)] hover:border-[var(--color-border-strong)]"
       }`}
     >
+      <span className="absolute left-0 top-0 p-2 touch-none text-[var(--color-text-muted)]" title="Drag to reorder">
+        <GripVertical className="h-4 w-4" />
+      </span>
       <div
         className={`w-16 h-16 rounded-full border-2 flex flex-col items-center justify-center ${
           !table.is_available
@@ -153,7 +167,7 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
                 : "border-[var(--color-border-strong)] bg-[var(--color-canvas)]"
         }`}
       >
-        <span className="text-[10px] font-semibold text-[var(--color-text-muted)]">{table.table_id}</span>
+        <span title={table.table_id} className="max-w-[54px] truncate text-[10px] font-semibold text-[var(--color-text-muted)]">{table.table_id}</span>
         <span className="text-xs font-bold tabular-nums text-[var(--color-text-primary)]">
           {occupants.length}/{table.capacity}
         </span>
@@ -199,7 +213,7 @@ export function PlannerPage({
   const { data: tables = [], isLoading: loadingTables } = useTables(eventId);
   const { data: plans = [] } = usePlans(eventId);
   const { patchGuest } = useGuestMutations(eventId);
-  const { patchTable } = useTableMutations(eventId);
+  const [dragTable, setDragTable] = useState<TableDto | null>(null);
 
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [zoneFilter, setZoneFilter] = useState<string>("ALL");
@@ -263,25 +277,20 @@ export function PlannerPage({
   });
 
   const arrangeMut = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (ordered: TableDto[]) => {
       if (!eventId) return 0;
-      const ordered = [...tables].sort((a, b) =>
-        a.table_id.localeCompare(b.table_id, undefined, { numeric: true })
-      );
-      let moved = 0;
-      for (let idx = 0; idx < ordered.length; idx++) {
-        const t = ordered[idx];
-        const targetX = 100 + (idx % 7) * 140;
-        const targetY = 125 + Math.floor(idx / 7) * 145;
-        if (Math.round(t.x) !== targetX || Math.round(t.y) !== targetY) {
-          await seatingApi.patchTable(eventId, t.table_id, { x: targetX, y: targetY });
-          moved += 1;
-        }
-      }
-      return moved;
+      const result = await seatingApi.arrangeTables(eventId, ordered.map(t => t.table_id));
+      return result.moved;
     },
-    onSuccess: (moved) => {
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ["tables", eventId] });
+      qc.invalidateQueries({ queryKey: ["event-summary", eventId] });
+      qc.invalidateQueries({ queryKey: ["events"] });
+    },
+    onSuccess: (moved, ordered) => {
+      qc.setQueryData(["tables", eventId], ordered.map((t, grid_order) => ({
+        ...t, grid_order, x: 100 + (grid_order % 7) * 140, y: 125 + Math.floor(grid_order / 7) * 145,
+      })));
       setMoveFeedback({
         type: "success",
         text:
@@ -301,7 +310,20 @@ export function PlannerPage({
   }, [tables, zoneFilter]);
 
   const selectedTable =
-    tables.find((t) => t.table_id === selectedTableId) ?? visibleTables[0] ?? tables[0];
+    visibleTables.find((t) => t.table_id === selectedTableId) ?? visibleTables[0];
+
+  const selectedIndex = selectedTable ? visibleTables.indexOf(selectedTable) : -1;
+
+  function reorder(from: number, to: number) {
+    if (arrangeMut.isPending || from < 0 || to < 0 || to >= visibleTables.length || from === to) return;
+    const ordered = [...visibleTables];
+    const [moved] = ordered.splice(from, 1);
+    ordered.splice(to, 0, moved);
+    setSelectedTableId(moved.table_id);
+    // Filtered-out tables keep their slots in the full venue.
+    let index = 0;
+    arrangeMut.mutate(tables.map(t => zoneFilter === "ALL" || t.zone === zoneFilter ? ordered[index++] : t));
+  }
 
   const occupantsByTable = useMemo(() => {
     const map: Record<string, GuestDto[]> = {};
@@ -340,15 +362,22 @@ export function PlannerPage({
   }, [selectedTable, occupantsByTable, guestFilter]);
 
   const handleDragStart = (evt: DragStartEvent) => {
+    setDragTable(evt.active.data.current?.dragTable ?? null);
     const guest = evt.active.data.current?.guest as GuestDto | undefined;
     setActiveDragGuest(guest ?? null);
-    setMoveFeedback(null);
   };
 
   const handleDragEnd = (evt: DragEndEvent) => {
     setActiveDragGuest(null);
     const guest = evt.active.data.current?.guest as GuestDto | undefined;
     const targetTable = evt.over?.data.current?.table as TableDto | undefined;
+    setDragTable(null);
+    const source = evt.active.data.current?.dragTable as TableDto | undefined;
+    if (source && targetTable) {
+      reorder(visibleTables.findIndex(t => t.table_id === source.table_id),
+              visibleTables.findIndex(t => t.table_id === targetTable.table_id));
+      return;
+    }
     if (!guest || !targetTable || !eventId) return;
     if (assignmentsMap[guest.guest_id] === targetTable.table_id) return;
     moveMut.mutate({ guestId: guest.guest_id, targetTableId: targetTable.table_id });
@@ -372,7 +401,8 @@ export function PlannerPage({
   }
 
   return (
-    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={args => args.pointerCoordinates ? pointerWithin(args) : rectIntersection(args)}
+      onDragCancel={() => { setDragTable(null); setActiveDragGuest(null); }} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div className="space-y-4">
         <SectionHeader
           title="Interactive Seating Planner"
@@ -407,6 +437,7 @@ export function PlannerPage({
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
             )}
             <span>{moveFeedback.text}</span>
+            <button type="button" className="ml-auto underline" onClick={() => setMoveFeedback(null)}>Dismiss</button>
           </div>
         ) : null}
 
@@ -450,9 +481,9 @@ export function PlannerPage({
               loading={arrangeMut.isPending}
               loadingText="Arranging..."
               disabled={tables.length === 0}
-              onClick={() => arrangeMut.mutate()}
+              onClick={() => arrangeMut.mutate([...tables].sort((a, b) => (a.creation_order ?? 0) - (b.creation_order ?? 0)))}
             >
-              Auto-Arrange Grid
+              Reset to creation order
             </Button>
             <Button
               variant="secondary"
@@ -485,40 +516,36 @@ export function PlannerPage({
           <Card padded={false} className="lg:col-span-3 overflow-hidden flex flex-col">
             <div className="px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 flex items-center justify-between text-xs text-[var(--color-text-secondary)]">
               <span>Stage / Mandap (North) · Scroll or pan to view all tables</span>
-              <span>Drop guest onto any table to validate constraints</span>
+              <span>Drag a table to reorder or drop a guest to move them</span>
             </div>
 
             <div className="relative flex-1 h-[560px] overflow-auto bg-[var(--color-canvas)] p-6">
-              <div
-                className="relative origin-top-left transition-transform duration-150"
-                style={{
-                  width: `${Math.max(1060, ...tables.map((t) => t.x + 140))}px`,
-                  height: `${Math.max(920, ...tables.map((t) => t.y + 160))}px`,
-                  transform: `scale(${zoom})`,
-                }}
-              >
+              <div className="mx-auto w-max" style={{ zoom }}>
                 <div className="mx-auto w-72 py-1.5 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-center text-xs font-medium text-[var(--color-text-secondary)]">
                   Mandap &amp; Stage (Warm Indoor Zone)
                 </div>
 
-                {visibleTables.map((t) => {
-                  const occ = occupantsByTable[t.table_id] || [];
-                  const isChanged =
-                    showDiff &&
-                    previousPlan !== null &&
-                    occ.some((g) => previousPlan.assignments[g.guest_id] !== t.table_id);
+                <div className="mt-4 grid grid-cols-7 gap-x-3 gap-y-[13px]">
+                  {visibleTables.map((t) => {
+                    const occ = occupantsByTable[t.table_id] || [];
+                    const isChanged =
+                      showDiff &&
+                      previousPlan !== null &&
+                      occ.some((g) => previousPlan.assignments[g.guest_id] !== t.table_id);
 
-                  return (
-                    <DroppableTableCircle
-                      key={t.table_id}
-                      table={t}
-                      occupants={occ}
-                      isSelected={selectedTable?.table_id === t.table_id}
-                      isChanged={isChanged}
-                      onSelect={setSelectedTableId}
-                    />
-                  );
-                })}
+                    return (
+                      <DroppableTableCircle
+                        key={t.table_id}
+                        table={t}
+                        saving={arrangeMut.isPending}
+                        occupants={occ}
+                        isSelected={selectedTable?.table_id === t.table_id}
+                        isChanged={isChanged}
+                        onSelect={setSelectedTableId}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </Card>
@@ -548,12 +575,12 @@ export function PlannerPage({
 
                 {/* Reposition Table Controls */}
                 <div className="flex items-center justify-between pt-1 border-t border-[var(--color-border)] text-xs">
-                  <span className="text-[var(--color-text-muted)]">Position ({Math.round(selectedTable.x)}, {Math.round(selectedTable.y)})</span>
+                  <span className="text-[var(--color-text-muted)]">Slot {selectedIndex + 1} of {visibleTables.length}</span>
                   <div className="flex items-center gap-0.5">
-                    <Button variant="ghost" size="sm" aria-label="Move table left" icon={<ArrowLeft className="w-3 h-3" />} onClick={() => patchTable.mutate({ tableId: selectedTable.table_id, patch: { x: Math.max(60, selectedTable.x - 40) } })} />
-                    <Button variant="ghost" size="sm" aria-label="Move table up" icon={<ArrowUp className="w-3 h-3" />} onClick={() => patchTable.mutate({ tableId: selectedTable.table_id, patch: { y: Math.max(60, selectedTable.y - 40) } })} />
-                    <Button variant="ghost" size="sm" aria-label="Move table down" icon={<ArrowDown className="w-3 h-3" />} onClick={() => patchTable.mutate({ tableId: selectedTable.table_id, patch: { y: selectedTable.y + 40 } })} />
-                    <Button variant="ghost" size="sm" aria-label="Move table right" icon={<ArrowRight className="w-3 h-3" />} onClick={() => patchTable.mutate({ tableId: selectedTable.table_id, patch: { x: selectedTable.x + 40 } })} />
+                    <Button variant="ghost" size="sm" aria-label="Move table left" icon={<ArrowLeft className="w-3 h-3" />} disabled={arrangeMut.isPending || selectedIndex % 7 === 0} onClick={() => reorder(selectedIndex, selectedIndex - 1)} />
+                    <Button variant="ghost" size="sm" aria-label="Move table up" icon={<ArrowUp className="w-3 h-3" />} disabled={arrangeMut.isPending || selectedIndex < 7} onClick={() => reorder(selectedIndex, selectedIndex - 7)} />
+                    <Button variant="ghost" size="sm" aria-label="Move table down" icon={<ArrowDown className="w-3 h-3" />} disabled={arrangeMut.isPending || selectedIndex + 7 >= visibleTables.length} onClick={() => reorder(selectedIndex, selectedIndex + 7)} />
+                    <Button variant="ghost" size="sm" aria-label="Move table right" icon={<ArrowRight className="w-3 h-3" />} disabled={arrangeMut.isPending || selectedIndex % 7 === 6 || selectedIndex + 1 >= visibleTables.length} onClick={() => reorder(selectedIndex, selectedIndex + 1)} />
                   </div>
                 </div>
 
@@ -602,7 +629,13 @@ export function PlannerPage({
         </div>
       </div>
 
-      <DragOverlay>
+      <DragOverlay dropAnimation={dragTable ? null : undefined}>
+        {dragTable && (
+          <div className="rounded-xl border border-[var(--color-sage-strong)] bg-[var(--color-surface)] p-2 text-center text-xs shadow-lg">
+            <GripVertical className="mx-auto h-4 w-4" />
+            {dragTable.name}
+          </div>
+        )}
         {activeDragGuest ? (
           <div className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--color-surface)] border border-[var(--color-sage-strong)] shadow-[var(--shadow-card)] text-xs font-semibold">
             {activeDragGuest.name}

@@ -38,6 +38,9 @@ All protected endpoints require `Authorization: Bearer <Firebase-ID-Token>`. Eve
 - `PATCH /events/{eventId}` -> Update event settings (`If-Match` / `expected_event_version`)
 
 ### Guests & Relationships
+
+Guest create, patch, delete and CSV import responses include `invitation_readiness` by default. Clients that separately fetch `GET /events/{eventId}/guests/readiness` can append `?include_readiness=false` to omit that field. This option leaves email validation and family representative rules unchanged.
+
 - `GET /events/{eventId}/guests?cursor=&search=&rsvp=&zone=` -> Paginated guest list
 - `POST /events/{eventId}/guests` -> Create guest
 - `PATCH /events/{eventId}/guests/{guestId}` -> Update guest / RSVP / lock status
@@ -49,6 +52,9 @@ All protected endpoints require `Authorization: Bearer <Firebase-ID-Token>`. Eve
 - `DELETE /events/{eventId}/relationships/{relId}` -> Delete relationship
 
 ### Tables & Constraints
+
+- `GET /events/{eventId}/tables` returns compact grid order. New tables append in creation order. Dragging saves a custom order, and deleting a table closes the gap. The server manages `creation_order` and `grid_order`. Legacy tables use numbered IDs followed by position for unnumbered tables. Grid coordinates in the list are derived from the current slot.
+- `POST /events/{eventId}/tables/arrange` accepts `{"table_ids":["T-01","T-02"]}` in display order. Supply every current table ID exactly once. The server assigns seven columns starting at (100, 125), spaced 140 horizontally and 145 vertically. The response includes `moved` and `event_version`. No changes leave the revision unchanged. Refresh the table list if the request fails, especially for layouts larger than 99 changed tables.
 - `GET /events/{eventId}/tables` -> List tables & layout coordinates
 - `POST /events/{eventId}/tables` -> Create table
 - `PATCH /events/{eventId}/tables/{tableId}` -> Update table properties, availability, or `(x, y)` position

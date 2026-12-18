@@ -78,10 +78,11 @@ class ValidationError(Exception):
 
 
 def _strip_dynamo_keys(item: dict[str, Any]) -> dict[str, Any]:
-    cleaned = from_dynamodb_safe(dict(item))
+    # Drop key attributes first so they are not needlessly converted, then convert once.
+    cleaned = dict(item)
     for k in ("PK", "SK", "GSI1PK", "GSI1SK", "entity_type", "event_id", "schema_version"):
         cleaned.pop(k, None)
-    return cleaned
+    return from_dynamodb_safe(cleaned)
 
 
 class DynamoEventStore:
@@ -126,18 +127,6 @@ class DynamoEventStore:
         return resp.get("Items", []), encode_cursor(resp.get("LastEvaluatedKey"))
 
     # --- Event ---
-
-    def delete_event_subtree(self, event_id: str) -> None:
-        with self._lock:
-            self.events.pop(event_id, None)
-            self.guests.pop(event_id, None)
-            self.relationships.pop(event_id, None)
-            self.tables.pop(event_id, None)
-            self.constraints.pop(event_id, None)
-            self.plans.pop(event_id, None)
-            self.audits.pop(event_id, None)
-            self.invitations.pop(event_id, None)
-            self._versions.pop(event_id, None)
 
     def create_event(self, event: Event) -> Event:
         item = serialize_event(event)
@@ -233,6 +222,10 @@ class DynamoEventStore:
         guests: list[Guest],
         plan: SeatingPlan | None = None,
         event_updates: dict[str, Any] | None = None,
+        *,
+        tables: list[Table] | None = None,
+        delete_guest_id: str | None = None,
+        delete_rel_ids: tuple[str, ...] = (),
     ) -> Event:
         """Publish the new event revision together with a guest edit or accepted plan."""
         update_payload: dict[str, Any] = {"event_version": event.event_version + 1, "updated_at": utc_now()}
@@ -247,19 +240,26 @@ class DynamoEventStore:
         if plan:
             writes.append({"Put": {"TableName": self.table_name, "Item": serialize_plan(event.event_id, plan)}})
         try:
-            # Keep the canonical plan in one transaction. Large guest projections
-            # are guarded by the new revision so a later edit stops synchronization.
-            remaining = list(guests)
-            while writes or remaining:
-                if not writes:
+            # The revision consumes one action. Guard subsequent chunks by
+            # that revision and remove dependent relationships before the guest.
+            def changes():
+                for guest in guests:
+                    yield {"Put": {"TableName": self.table_name, "Item": serialize_guest(event.event_id, guest)}}
+                for table in tables or ():
+                    yield {"Put": {"TableName": self.table_name, "Item": serialize_table(event.event_id, table)}}
+                for rid in delete_rel_ids:
+                    yield {"Delete": {"TableName": self.table_name, "Key": relationship_key(event.event_id, rid)}}
+                if delete_guest_id is not None:
+                    yield {"Delete": {"TableName": self.table_name, "Key": guest_key(event.event_id, delete_guest_id)}}
+
+            for change in changes():
+                if len(writes) == 100:
+                    self.table.meta.client.transact_write_items(TransactItems=writes)
                     writes = [{"ConditionCheck": {"TableName": self.table_name, "Key": event_key(event.event_id),
                                "ConditionExpression": "event_version = :v",
                                "ExpressionAttributeValues": {":v": updated.event_version}}}]
-                while remaining and len(writes) < 100:
-                    writes.append({"Put": {"TableName": self.table_name,
-                                           "Item": serialize_guest(event.event_id, remaining.pop())}})
-                self.table.meta.client.transact_write_items(TransactItems=writes)
-                writes = []
+                writes.append(change)
+            self.table.meta.client.transact_write_items(TransactItems=writes)
         except ClientError as exc:
             if exc.response["Error"]["Code"] == "TransactionCanceledException":
                 raise ConflictError("Event edit conflicted. Refresh and check guest seats before retrying.") from exc
@@ -322,6 +322,12 @@ class DynamoEventStore:
 
     # --- Tables ---
 
+    def get_table(self, event_id: str, table_id: str) -> Table | None:
+        response = with_backoff(lambda: self.table.get_item(
+            Key=table_key(event_id, table_id), ConsistentRead=True
+        ))
+        return Table.model_validate(_strip_dynamo_keys(response["Item"])) if "Item" in response else None
+
     def list_tables(self, event_id: str) -> list[Table]:
         items = self._query_all(
             KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("TABLE#")
@@ -353,7 +359,9 @@ class DynamoEventStore:
     # --- Snapshots (DynamoDB inline or S3 overflow) ---
 
     def save_snapshot(self, event_id: str, job_id: str, kind: str, payload: dict[str, Any]) -> str:
-        raw = json.dumps(payload, separators=(",", ":"), default=str)
+        return self.save_snapshot_json(event_id, job_id, kind, json.dumps(payload, separators=(",", ":"), default=str))
+
+    def save_snapshot_json(self, event_id: str, job_id: str, kind: str, raw: str) -> str:
         if len(raw.encode("utf-8")) > INLINE_SNAPSHOT_MAX_BYTES and self.s3 and self.bucket_name:
             key = f"snapshots/{event_id}/{job_id}/{kind}.json"
             self.s3.put_object(
@@ -373,13 +381,16 @@ class DynamoEventStore:
         return f"ddb://EVENT#{event_id}/SNAP#{job_id}#{kind}"
 
     def load_snapshot(self, ref: str) -> dict[str, Any]:
+        return json.loads(self.load_snapshot_json(ref))
+
+    def load_snapshot_json(self, ref: str) -> str | bytes:
         if ref.startswith("s3://"):
             if not self.s3:
                 raise RuntimeError("S3 client is not configured to read S3 snapshot.")
             without_scheme = ref[len("s3://") :]
             bucket, key = without_scheme.split("/", 1)
             obj = self.s3.get_object(Bucket=bucket, Key=key)
-            return json.loads(obj["Body"].read().decode("utf-8"))
+            return obj["Body"].read()
         if ref.startswith("ddb://"):
             without_scheme = ref[len("ddb://") :]
             pk, sk = without_scheme.split("/", 1)
@@ -387,7 +398,7 @@ class DynamoEventStore:
             item = resp.get("Item")
             if not item:
                 raise NotFoundError(f"Snapshot '{ref}' not found.")
-            return json.loads(item["payload_json"])
+            return item["payload_json"]
         raise ValueError(f"Unsupported snapshot reference: {ref}")
 
     # --- Binary Assets (Invitation Templates in S3) ---
@@ -566,15 +577,23 @@ class DynamoEventStore:
         return job
 
     def list_plans(self, event_id: str, limit: int = 20, include_deleted: bool = False) -> list[SeatingPlan]:
-        items, _ = self._query_page(
-            limit=max(limit * 2, 50) if not include_deleted else limit,
-            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("PLAN#"),
-            ScanIndexForward=False, ConsistentRead=True,
-        )
-        plans = [SeatingPlan.model_validate(_strip_dynamo_keys(it)) for it in items]
-        if not include_deleted:
-            plans = [p for p in plans if not p.is_deleted]
-        return plans[:limit]
+        plans: list[SeatingPlan] = []
+        cursor = None
+        while len(plans) < limit:
+            # A small history request should not deserialize fifty full assignment maps.
+            items, cursor = self._query_page(
+                limit=limit, cursor=cursor,
+                KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("PLAN#"),
+                ScanIndexForward=False, ConsistentRead=True,
+            )
+            for item in items:
+                if include_deleted or not item.get("is_deleted"):
+                    plans.append(SeatingPlan.model_validate(_strip_dynamo_keys(item)))
+                    if len(plans) == limit:
+                        break
+            if not cursor:
+                break
+        return plans
 
     def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
         resp = with_backoff(lambda: self.table.get_item(Key=plan_key(event_id, plan_version), ConsistentRead=True))
@@ -694,7 +713,7 @@ class InMemoryEventStore:
         self.constraints: dict[str, dict[str, SeatingConstraint]] = {}
         self.jobs: dict[str, OptimizationJob] = {}
         self.idempotency: dict[tuple[str, str], str] = {}
-        self.snapshots: dict[str, dict[str, Any]] = {}
+        self.snapshots: dict[str, str] = {}
         self.binary_assets: dict[str, tuple[bytes, str]] = {}
         self.plans: dict[str, dict[int, SeatingPlan]] = {}
         self.audits: dict[str, list[AuditRecord]] = {}
@@ -756,6 +775,10 @@ class InMemoryEventStore:
         guests: list[Guest],
         plan: SeatingPlan | None = None,
         event_updates: dict[str, Any] | None = None,
+        *,
+        tables: list[Table] | None = None,
+        delete_guest_id: str | None = None,
+        delete_rel_ids: tuple[str, ...] = (),
     ) -> Event:
         with self._lock:
             updates: dict[str, Any] = dict(event_updates or {})
@@ -765,6 +788,12 @@ class InMemoryEventStore:
             if plan:
                 self.put_plan(event.event_id, plan)
             self.batch_put_guests(event.event_id, guests)
+            for table in tables or ():
+                self.put_table(event.event_id, table)
+            for rid in delete_rel_ids:
+                self.delete_relationship(event.event_id, rid)
+            if delete_guest_id is not None:
+                self.delete_guest(event.event_id, delete_guest_id)
             return updated
 
     def get_guest(self, event_id: str, guest_id: str) -> Guest | None:
@@ -811,6 +840,10 @@ class InMemoryEventStore:
     def delete_relationship(self, event_id: str, rel_id: str) -> None:
         self.relationships.get(event_id, {}).pop(rel_id, None)
 
+    def get_table(self, event_id: str, table_id: str) -> Table | None:
+        table = self.tables.get(event_id, {}).get(table_id)
+        return table.model_copy(deep=True) if table else None
+
     def list_tables(self, event_id: str) -> list[Table]:
         tmap = self.tables.get(event_id, {})
         return [tmap[k].model_copy(deep=True) for k in sorted(tmap.keys())]
@@ -834,11 +867,17 @@ class InMemoryEventStore:
         self.constraints.get(event_id, {}).pop(constraint_id, None)
 
     def save_snapshot(self, event_id: str, job_id: str, kind: str, payload: dict[str, Any]) -> str:
+        return self.save_snapshot_json(event_id, job_id, kind, json.dumps(payload, separators=(",", ":"), default=str))
+
+    def save_snapshot_json(self, event_id: str, job_id: str, kind: str, raw: str) -> str:
         ref = f"mem://{event_id}/{job_id}/{kind}"
-        self.snapshots[ref] = json.loads(json.dumps(payload, default=str))
+        self.snapshots[ref] = raw
         return ref
 
     def load_snapshot(self, ref: str) -> dict[str, Any]:
+        return json.loads(self.load_snapshot_json(ref))
+
+    def load_snapshot_json(self, ref: str) -> str | bytes:
         if ref not in self.snapshots:
             raise NotFoundError(f"Snapshot '{ref}' not found.")
         return self.snapshots[ref]
@@ -933,10 +972,8 @@ class InMemoryEventStore:
 
     def list_plans(self, event_id: str, limit: int = 20, include_deleted: bool = False) -> list[SeatingPlan]:
         pmap = self.plans.get(event_id, {}).copy()
-        ordered = [_copy_plan(pmap[v]) for v in sorted(pmap, reverse=True)]
-        if not include_deleted:
-            ordered = [p for p in ordered if not p.is_deleted]
-        return ordered[:limit]
+        versions = [v for v in sorted(pmap, reverse=True) if include_deleted or not pmap[v].is_deleted]
+        return [_copy_plan(pmap[v]) for v in versions[:limit]]
 
     def get_plan(self, event_id: str, plan_version: int) -> SeatingPlan:
         plan = self.plans.get(event_id, {}).get(plan_version)

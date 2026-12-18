@@ -53,27 +53,40 @@ def decode_cursor(cursor: str | None) -> dict[str, Any] | None:
     return data
 
 
+# Exact types that never need conversion. Checked with ``type(x) in ...`` (not isinstance) so
+# subclasses such as float/datetime/dict subclasses still take the original conversion path.
+_PASSTHROUGH = frozenset({str, int, bool, type(None)})
+
+
 def to_dynamodb_safe(obj: Any) -> Any:
     """Recursively convert floats to Decimal and datetimes to ISO strings for boto3 DynamoDB."""
+    if type(obj) in _PASSTHROUGH:
+        return obj
     if isinstance(obj, float):
         return Decimal(str(obj))
     if isinstance(obj, datetime):
         return obj.isoformat()
     if isinstance(obj, dict):
-        return {k: to_dynamodb_safe(v) for k, v in obj.items() if v is not None}
+        return {
+            k: (v if type(v) in _PASSTHROUGH else to_dynamodb_safe(v))
+            for k, v in obj.items()
+            if v is not None
+        }
     if isinstance(obj, list):
-        return [to_dynamodb_safe(v) for v in obj]
+        return [v if type(v) in _PASSTHROUGH else to_dynamodb_safe(v) for v in obj]
     return obj
 
 
 def from_dynamodb_safe(obj: Any) -> Any:
     """Recursively convert Decimal back to int or float when deserializing DynamoDB items."""
+    if type(obj) in _PASSTHROUGH:
+        return obj
     if isinstance(obj, Decimal):
         return int(obj) if obj % 1 == 0 else float(obj)
     if isinstance(obj, dict):
-        return {k: from_dynamodb_safe(v) for k, v in obj.items()}
+        return {k: (v if type(v) in _PASSTHROUGH else from_dynamodb_safe(v)) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [from_dynamodb_safe(v) for v in obj]
+        return [v if type(v) in _PASSTHROUGH else from_dynamodb_safe(v) for v in obj]
     return obj
 
 

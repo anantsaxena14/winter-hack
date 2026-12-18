@@ -133,6 +133,8 @@ class Table(BaseModel):
     is_accessible: bool = False
     is_vip_only: bool = False
     allowed_group_ids: list[str] = Field(default_factory=list)
+    creation_order: int | None = None
+    grid_order: int | None = None
     x: float = 0.0
     y: float = 0.0
     is_available: bool = True
