@@ -15,6 +15,7 @@ from backend.models.domain import (
     Guest,
     GuestRelationship,
     IdempotencyRecord,
+    InvitationRecord,
     OptimizationJob,
     Organizer,
     SeatingAssignment,
@@ -133,6 +134,13 @@ def rate_limit_key_pk(scope: str, key: str, bucket: int) -> dict[str, str]:
     return {"PK": f"RATELIMIT#{scope}#{key}", "SK": f"BUCKET#{bucket}"}
 
 
+def invitation_key(event_id: str, plan_version: int, target_key: str) -> dict[str, str]:
+    return {
+        "PK": f"EVENT#{event_id}",
+        "SK": f"INVITE#{zero_pad_version(plan_version)}#{target_key}",
+    }
+
+
 # --- Item Serializers ---
 
 def serialize_organizer(org: Organizer) -> dict[str, Any]:
@@ -228,4 +236,11 @@ def serialize_idempotency(record: IdempotencyRecord) -> dict[str, Any]:
     item = to_dynamodb_safe(record.model_dump(mode="json"))
     item.update(idempotency_key_pk(record.organizer_id, record.idempotency_key))
     item["entity_type"] = "IDEMPOTENCY"
+    return item
+
+
+def serialize_invitation(record: InvitationRecord) -> dict[str, Any]:
+    item = to_dynamodb_safe(record.model_dump(mode="json"))
+    item.update(invitation_key(record.event_id, record.plan_version, record.target_key))
+    item["entity_type"] = "INVITATION"
     return item

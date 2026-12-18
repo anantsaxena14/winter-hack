@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import re
 import uuid
 from typing import Any
 
-from backend.models.domain import InvitationTemplateConfig, utc_now
+from backend.models.domain import AuditRecord, InvitationRecord, InvitationTemplateConfig, utc_now
 from backend.repositories.dynamodb_repo import DynamoEventStore, InMemoryEventStore, NotFoundError, ValidationError
 from backend.services.email_service import EmailService
 from backend.services.email_templates import render_email_template
-from backend.validators.input_validator import is_valid_email
+from backend.validators.input_validator import evaluate_event_invitation_readiness, is_valid_email
 from solver.models import RsvpStatus
 
 StoreType = DynamoEventStore | InMemoryEventStore
@@ -517,4 +519,317 @@ class InvitationService:
             "email_delivery": delivery.to_dict(),
             "preview_target": sample["recipient_label"],
             "is_finalized": preview["is_finalized"],
+        }
+
+    @staticmethod
+    def _seating_hash(seating_rows: list[dict[str, Any]]) -> str:
+        canonical = sorted(
+            (
+                str(r.get("guest_id") or ""),
+                str(r.get("table_id") or ""),
+                str(r.get("table_name") or ""),
+                str(r.get("zone") or ""),
+            )
+            for r in seating_rows
+        )
+        return hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def get_dispatch_overview(self, event_id: str, organizer_id: str) -> dict[str, Any]:
+        resolved = self.resolve_invitation_targets(event_id, organizer_id)
+        ev = resolved["event"]
+        all_guests = self.store.list_all_guests(event_id)
+        readiness = evaluate_event_invitation_readiness(all_guests)
+        history = self.store.list_invitation_records(event_id)
+        plan_ver = resolved["plan_version"]
+        is_finalized = bool(resolved["is_finalized"] and plan_ver is not None)
+
+        current_plan_by_key: dict[str, InvitationRecord] = {}
+        latest_sent_by_key: dict[str, InvitationRecord] = {}
+        for rec in history:
+            if plan_ver is not None and rec.plan_version == plan_ver and rec.target_key not in current_plan_by_key:
+                current_plan_by_key[rec.target_key] = rec
+            if rec.status in ("ACCEPTED_BY_SES", "DELIVERED") and rec.target_key not in latest_sent_by_key:
+                latest_sent_by_key[rec.target_key] = rec
+
+        enriched_targets: list[dict[str, Any]] = []
+        pending_count = 0
+        affected_count = 0
+        accepted_count = 0
+        failed_count = 0
+        confirmed_delivery_count = sum(1 for r in history if r.status == "DELIVERED")
+        total_guests_covered = 0
+        individual_count = 0
+        family_count = 0
+
+        for t in resolved["targets"]:
+            shash = self._seating_hash(t["seating_rows"])
+            tkey = t["target_key"]
+            cur_rec = current_plan_by_key.get(tkey)
+            prev_sent = latest_sent_by_key.get(tkey)
+
+            total_guests_covered += len(t["covered_guest_ids"])
+            if t["kind"] == "INDIVIDUAL":
+                individual_count += 1
+            else:
+                family_count += 1
+
+            previous_rows: list[dict[str, Any]] = []
+            if cur_rec and cur_rec.status in ("ACCEPTED_BY_SES", "DELIVERED") and cur_rec.seating_hash == shash:
+                dispatch_state = "SENT_CURRENT"
+                accepted_count += 1
+            elif cur_rec and cur_rec.status in ("FAILED", "RATE_LIMITED", "DISABLED"):
+                dispatch_state = "FAILED"
+                failed_count += 1
+            elif prev_sent is not None:
+                if prev_sent.seating_hash == shash:
+                    dispatch_state = "UNCHANGED_ALREADY_SENT"
+                    accepted_count += 1
+                else:
+                    dispatch_state = "UPDATE_NEEDED"
+                    pending_count += 1
+                    affected_count += 1
+                    previous_rows = prev_sent.seating_rows
+            else:
+                dispatch_state = "PENDING"
+                pending_count += 1
+
+            enriched_targets.append(
+                {
+                    **t,
+                    "seating_hash": shash,
+                    "dispatch_state": dispatch_state,
+                    "previous_seating_rows": previous_rows,
+                    "last_record": cur_rec.model_dump(mode="json") if cur_rec else (
+                        prev_sent.model_dump(mode="json") if prev_sent else None
+                    ),
+                }
+            )
+
+        block_reason: str | None = None
+        if not is_finalized:
+            block_reason = "Finalize a seating plan before sending official guest invitations."
+        elif not readiness["ready"]:
+            block_reason = (
+                f"{readiness['draft_count']} incomplete guest/family email requirement(s) must be resolved before sending."
+            )
+        elif ev.is_demo:
+            block_reason = "Demo event uses synthetic @example.com recipients; live batch dispatch is disabled to protect sender reputation."
+
+        return {
+            "event_id": ev.event_id,
+            "is_finalized": is_finalized,
+            "is_demo": ev.is_demo,
+            "finalized_plan_version": plan_ver if is_finalized else None,
+            "readiness": readiness,
+            "can_dispatch": is_finalized and readiness["ready"] and not ev.is_demo and len(enriched_targets) > 0,
+            "block_reason": block_reason,
+            "stats": {
+                "total_guests_covered": total_guests_covered,
+                "individual_invitations": individual_count,
+                "family_invitations": family_count,
+                "pending_invitations": pending_count,
+                "affected_updates": affected_count,
+                "accepted_by_ses": accepted_count,
+                "failed_invitations": failed_count,
+                "confirmed_deliveries": confirmed_delivery_count,
+            },
+            "recipients": enriched_targets,
+            "history": [r.model_dump(mode="json") for r in history],
+        }
+
+    def dispatch_invitations(
+        self,
+        event_id: str,
+        organizer_id: str,
+        *,
+        dispatch_mode: str = "PENDING_AND_AFFECTED",
+        target_keys: list[str] | None = None,
+        confirm_dispatch: bool = False,
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        if not confirm_dispatch:
+            raise ValidationError("Explicit organizer confirmation is required before sending invitations.")
+
+        overview = self.get_dispatch_overview(event_id, organizer_id)
+        ev = self.store.get_event(event_id, organizer_id=organizer_id)
+        if not overview["is_finalized"] or overview["finalized_plan_version"] is None:
+            raise ValidationError("Finalize a seating plan before sending guest invitations.")
+        if not overview["readiness"]["ready"]:
+            first_issue = (
+                (overview["readiness"]["blocking_guests"][0]["reason"] if overview["readiness"]["blocking_guests"] else None)
+                or (overview["readiness"]["family_issues"][0]["reason"] if overview["readiness"]["family_issues"] else None)
+                or "Complete all recipient email requirements before sending invitations."
+            )
+            raise ValidationError(
+                f"Cannot dispatch invitations while {overview['readiness']['draft_count']} incomplete recipient(s) remain: {first_issue}"
+            )
+        if ev.is_demo:
+            raise ValidationError(
+                "Live invitation dispatch is disabled on the demo account to avoid emailing synthetic addresses. Use Send Test Email with your own address instead."
+            )
+
+        plan_version = int(overview["finalized_plan_version"])
+        cfg = ev.invitation_config
+        org = self.store.get_organizer(organizer_id)
+        org_name = org.display_name if org else "Wedding Hosts"
+
+        attachments: list[dict[str, Any]] = []
+        inline_cid: str | None = None
+        if cfg.mode == "CUSTOM" and cfg.custom_template_key:
+            try:
+                raw_bytes, ctype = self.store.load_binary_asset(cfg.custom_template_key)
+                if ctype.startswith("image/"):
+                    inline_cid = "custom_invite_card"
+                attachments.append(
+                    {
+                        "filename": cfg.custom_template_filename or "invitation",
+                        "content_type": ctype,
+                        "data": raw_bytes,
+                        "inline_cid": inline_cid,
+                    }
+                )
+            except NotFoundError:
+                attachments = []
+
+        selected_set = set(target_keys) if target_keys else None
+        results: list[dict[str, Any]] = []
+        accepted_cnt = 0
+        skipped_cnt = 0
+        failed_cnt = 0
+
+        for rec in overview["recipients"]:
+            tkey = rec["target_key"]
+            if selected_set is not None and tkey not in selected_set:
+                continue
+
+            dstate = rec["dispatch_state"]
+            if dstate in ("SENT_CURRENT", "UNCHANGED_ALREADY_SENT"):
+                skipped_cnt += 1
+                results.append(
+                    {
+                        "target_key": tkey,
+                        "recipient_label": rec["recipient_label"],
+                        "status": "SKIPPED_DUPLICATE",
+                        "note": "Already sent for the exact same seating arrangement.",
+                    }
+                )
+                continue
+
+            if dispatch_mode == "PENDING_ONLY" and dstate != "PENDING":
+                continue
+            if dispatch_mode == "AFFECTED_ONLY" and dstate != "UPDATE_NEEDED":
+                continue
+            if dispatch_mode == "RETRY_FAILED" and dstate != "FAILED":
+                continue
+            if dispatch_mode == "PENDING_AND_AFFECTED" and dstate not in ("PENDING", "UPDATE_NEEDED"):
+                continue
+
+            to_email = str(rec.get("recipient_email") or "").strip()
+            if not is_valid_email(to_email):
+                failed_cnt += 1
+                continue
+
+            last_rec = rec.get("last_record")
+            attempt_num = (int(last_rec["send_attempts"]) + 1) if (last_rec and dstate == "FAILED") else 1
+            idem_token = (
+                f"invite-plan:{event_id}:v{plan_version}:{tkey}:{rec['seating_hash'][:12]}:try{attempt_num}"
+            )
+            custom_msg = cfg.custom_message
+            if dstate == "UPDATE_NEEDED":
+                custom_msg = f"[Updated Seating Details for Plan v{plan_version}] {cfg.custom_message}"
+
+            delivery = self.email_service.send_transactional(
+                to_email=to_email,
+                template_name="wedding_invitation_full",
+                context={
+                    "recipient_label": rec["recipient_label"],
+                    "event_name": ev.name,
+                    "event_date": ev.event_date,
+                    "event_time": cfg.event_time,
+                    "venue_address": cfg.venue_address or ev.venue,
+                    "organizer_name": org_name,
+                    "custom_message": custom_msg,
+                    "arrival_instructions": cfg.arrival_instructions,
+                    "rsvp_summary": rec["rsvp_summary"],
+                    "seating_rows": rec["seating_rows"],
+                    "is_finalized": True,
+                    "has_custom_attachment": bool(attachments),
+                    "inline_image_cid": inline_cid,
+                },
+                idempotency_key=idem_token,
+                rate_limit_scope="event_invite_dispatch",
+                rate_limit_max=100,
+                attachments=attachments or None,
+            )
+
+            now_ts = utc_now()
+            inv_record = InvitationRecord(
+                event_id=event_id,
+                plan_version=plan_version,
+                target_key=tkey,
+                kind=rec["kind"],
+                recipient_label=rec["recipient_label"],
+                recipient_email=to_email,
+                representative_guest_id=rec.get("representative_guest_id"),
+                family_id=rec.get("family_id"),
+                covered_guest_ids=list(rec.get("covered_guest_ids") or []),
+                seating_rows=list(rec.get("seating_rows") or []),
+                seating_hash=rec["seating_hash"],
+                template_mode=cfg.mode,
+                status=delivery.status,
+                ses_message_id=delivery.ses_message_id,
+                status_note=delivery.note,
+                send_attempts=attempt_num,
+                is_seating_update=(dstate == "UPDATE_NEEDED"),
+                sent_at=now_ts,
+                updated_at=now_ts,
+            )
+            if delivery.status != "SKIPPED_DUPLICATE":
+                self.store.put_invitation_record(inv_record)
+
+            if delivery.status == "ACCEPTED_BY_SES":
+                accepted_cnt += 1
+            elif delivery.status == "SKIPPED_DUPLICATE":
+                skipped_cnt += 1
+            else:
+                failed_cnt += 1
+
+            results.append(
+                {
+                    "target_key": tkey,
+                    "recipient_label": rec["recipient_label"],
+                    **delivery.to_dict(),
+                }
+            )
+
+        if accepted_cnt > 0:
+            plan = self.store.get_plan(event_id, plan_version)
+            plan.invitations_sent_count += accepted_cnt
+            self.store.put_plan(event_id, plan)
+            updated_ev = self.store.bump_event_version(
+                event_id,
+                ev.event_version,
+                {"invitations_sent_count": ev.invitations_sent_count + accepted_cnt},
+            )
+            self.store.put_audit(
+                AuditRecord(
+                    audit_id=f"AUD-{uuid.uuid4().hex[:12]}",
+                    event_id=event_id,
+                    actor_id=organizer_id,
+                    action="SEND_INVITATIONS",
+                    summary=f"Dispatched {accepted_cnt} invitation(s) for Plan v{plan_version} ({dispatch_mode})",
+                    event_version_before=ev.event_version,
+                    event_version_after=updated_ev.event_version,
+                    metadata={"plan_version": plan_version, "accepted": accepted_cnt, "failed": failed_cnt},
+                )
+            )
+
+        return {
+            "plan_version": plan_version,
+            "dispatch_mode": dispatch_mode,
+            "accepted": accepted_cnt,
+            "skipped": skipped_cnt,
+            "failed": failed_cnt,
+            "results": results,
+            "overview": self.get_dispatch_overview(event_id, organizer_id),
         }

@@ -628,9 +628,35 @@ def handle_api_request(
                     )
                     return json_response(200, res, origin=origin)
 
+                if len(segments) == 4 and segments[3] == "recipients" and method == "GET":
+                    return json_response(200, inv_svc.get_dispatch_overview(event_id, organizer_id), origin=origin)
+                if len(segments) == 4 and segments[3] == "retry" and method == "POST":
+                    body = _parse_body(event)
+                    res = inv_svc.dispatch_invitations(
+                        event_id,
+                        organizer_id,
+                        dispatch_mode="RETRY_FAILED",
+                        target_keys=body.get("target_keys"),
+                        confirm_dispatch=True,
+                        idempotency_key=_get_header(event, "Idempotency-Key") or "",
+                    )
+                    return json_response(200, res, origin=origin)
+
             if sub == "invitations" and len(segments) == 4 and segments[3] == "send" and method == "POST":
                 ev = active_store.get_event(event_id, organizer_id=organizer_id)
                 body = _parse_body(event)
+                raw_recipients = body.get("recipients")
+                if not isinstance(raw_recipients, list) or body.get("confirm_dispatch") is not None:
+                    res = inv_svc.dispatch_invitations(
+                        event_id,
+                        organizer_id,
+                        dispatch_mode=str(body.get("dispatch_mode") or "PENDING_AND_AFFECTED"),
+                        target_keys=body.get("target_keys"),
+                        confirm_dispatch=bool(body.get("confirm_dispatch", False)),
+                        idempotency_key=_get_header(event, "Idempotency-Key") or "",
+                    )
+                    return json_response(200, res, origin=origin)
+
                 readiness = ev_svc.get_invitation_readiness(event_id, organizer_id)
                 if not readiness["ready"]:
                     first_issue = (
@@ -642,7 +668,6 @@ def handle_api_request(
                         f"Cannot dispatch invitations while {readiness['draft_count']} draft/incomplete recipient issue(s) remain: {first_issue}"
                     )
                 idem_hdr = _get_header(event, "Idempotency-Key") or "default"
-                raw_recipients = body.get("recipients")
                 if not isinstance(raw_recipients, list) or not raw_recipients:
                     guests = active_store.list_all_guests(event_id)
                     raw_recipients = [

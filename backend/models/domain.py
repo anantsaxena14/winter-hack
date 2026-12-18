@@ -93,6 +93,7 @@ class Event(BaseModel):
     accepted_plan_version: int | None = Field(default=None, ge=1)
     finalized_seating_fingerprint: str | None = None
     invitations_sent_count: int = Field(default=0, ge=0)
+    is_demo: bool = False
     invitation_config: InvitationTemplateConfig = Field(default_factory=InvitationTemplateConfig)
     zones: list[str] = Field(default_factory=lambda: list(DEFAULT_VENUE_ZONES))
     weights: SolverWeights = Field(default_factory=SolverWeights)
@@ -132,6 +133,29 @@ class AuditRecord(BaseModel):
     timestamp: datetime = Field(default_factory=utc_now)
 
 
+class InvitationRecord(BaseModel):
+    event_id: str = Field(min_length=1, max_length=64)
+    plan_version: int = Field(ge=1)
+    target_key: str = Field(min_length=1, max_length=120)
+    kind: Literal["INDIVIDUAL", "FAMILY"]
+    recipient_label: str = Field(min_length=1, max_length=160)
+    recipient_email: str = Field(min_length=3, max_length=254)
+    representative_guest_id: str | None = Field(default=None, max_length=64)
+    family_id: str | None = Field(default=None, max_length=64)
+    covered_guest_ids: list[str] = Field(default_factory=list)
+    seating_rows: list[dict[str, Any]] = Field(default_factory=list)
+    seating_hash: str = Field(min_length=1, max_length=128)
+    template_mode: Literal["DEFAULT", "CUSTOM"] = "DEFAULT"
+    status: str = Field(min_length=1, max_length=40)
+    ses_message_id: str | None = Field(default=None, max_length=200)
+    status_note: str = Field(default="", max_length=400)
+    send_attempts: int = Field(default=1, ge=1)
+    is_seating_update: bool = False
+    schema_version: int = SCHEMA_VERSION
+    sent_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 class IdempotencyRecord(BaseModel):
     organizer_id: str = Field(min_length=1, max_length=128)
     idempotency_key: str = Field(min_length=1, max_length=128)
@@ -146,6 +170,7 @@ __all__ = [
     "Guest",
     "GuestRelationship",
     "IdempotencyRecord",
+    "InvitationRecord",
     "InvitationTemplateConfig",
     "JobStatus",
     "OptimizationJob",

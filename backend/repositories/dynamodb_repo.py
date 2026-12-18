@@ -18,6 +18,7 @@ from backend.models.domain import (
     Guest,
     GuestRelationship,
     IdempotencyRecord,
+    InvitationRecord,
     JobStatus,
     OptimizationJob,
     Organizer,
@@ -46,6 +47,7 @@ from backend.repositories.dynamodb_keys import (
     serialize_event,
     serialize_guest,
     serialize_idempotency,
+    serialize_invitation,
     serialize_job,
     serialize_organizer,
     serialize_plan,
@@ -558,6 +560,23 @@ class DynamoEventStore:
         with_backoff(lambda: self.table.put_item(Item=serialize_audit(audit)))
         return audit
 
+    def put_invitation_record(self, record: InvitationRecord) -> InvitationRecord:
+        with_backoff(lambda: self.table.put_item(Item=serialize_invitation(record)))
+        return record
+
+    def list_invitation_records(self, event_id: str) -> list[InvitationRecord]:
+        items = self._query_all(
+            KeyConditionExpression=Key("PK").eq(f"EVENT#{event_id}") & Key("SK").begins_with("INVITE#"),
+            ScanIndexForward=False,
+        )
+        out: list[InvitationRecord] = []
+        for it in items:
+            cleaned = from_dynamodb_safe(dict(it))
+            for k in ("PK", "SK", "GSI1PK", "GSI1SK", "entity_type", "schema_version"):
+                cleaned.pop(k, None)
+            out.append(InvitationRecord.model_validate(cleaned))
+        return out
+
     # --- Organizer Profiles & Email Reliability ---
 
     def get_organizer(self, organizer_id: str) -> Organizer | None:
@@ -652,6 +671,7 @@ class InMemoryEventStore:
         self.binary_assets: dict[str, tuple[bytes, str]] = {}
         self.plans: dict[str, dict[int, SeatingPlan]] = {}
         self.audits: dict[str, list[AuditRecord]] = {}
+        self.invitations: dict[str, dict[tuple[int, str], InvitationRecord]] = {}
         self.organizers: dict[str, Organizer] = {}
         self.email_idempotency: dict[str, dict[str, Any]] = {}
         self.rate_limits: dict[tuple[str, str, int], int] = {}
@@ -888,6 +908,17 @@ class InMemoryEventStore:
     def put_audit(self, audit: AuditRecord) -> AuditRecord:
         self.audits.setdefault(audit.event_id, []).append(audit.model_copy(deep=True))
         return audit
+
+    def put_invitation_record(self, record: InvitationRecord) -> InvitationRecord:
+        with self._lock:
+            self.invitations.setdefault(record.event_id, {})[(record.plan_version, record.target_key)] = record.model_copy(deep=True)
+            return record
+
+    def list_invitation_records(self, event_id: str) -> list[InvitationRecord]:
+        with self._lock:
+            recs = list(self.invitations.get(event_id, {}).values())
+            recs.sort(key=lambda r: (r.plan_version, r.updated_at), reverse=True)
+            return [r.model_copy(deep=True) for r in recs]
 
     def get_organizer(self, organizer_id: str) -> Organizer | None:
         org = self.organizers.get(organizer_id)

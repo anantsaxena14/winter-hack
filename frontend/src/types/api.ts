@@ -337,3 +337,84 @@ export interface InvitationPreviewDto {
   } | null;
   warnings: string[];
 }
+
+export type DispatchState =
+  | "PENDING"
+  | "UPDATE_NEEDED"
+  | "SENT_CURRENT"
+  | "UNCHANGED_ALREADY_SENT"
+  | "FAILED";
+
+export interface InvitationRecordDto {
+  event_id: string;
+  plan_version: number;
+  target_key: string;
+  kind: "INDIVIDUAL" | "FAMILY";
+  recipient_label: string;
+  recipient_email: string;
+  representative_guest_id: string | null;
+  family_id: string | null;
+  covered_guest_ids: string[];
+  seating_rows: Array<{
+    guest_id: string;
+    guest_name: string;
+    table_name: string;
+    zone: string;
+  }>;
+  template_mode: "DEFAULT" | "CUSTOM";
+  status: string;
+  ses_message_id: string | null;
+  status_note: string;
+  send_attempts: number;
+  is_seating_update: boolean;
+  sent_at: string;
+  updated_at: string;
+}
+
+export interface InvitationRecipientDto {
+  target_key: string;
+  kind: "INDIVIDUAL" | "FAMILY";
+  recipient_label: string;
+  recipient_email: string | null;
+  representative_guest_id: string | null;
+  family_id: string | null;
+  covered_guest_ids: string[];
+  rsvp_summary: string;
+  seating_rows: Array<{
+    guest_id: string;
+    guest_name: string;
+    table_id: string | null;
+    table_name: string;
+    zone: string;
+  }>;
+  previous_seating_rows: Array<{
+    guest_id: string;
+    guest_name: string;
+    table_name: string;
+    zone: string;
+  }>;
+  dispatch_state: DispatchState;
+  last_record: InvitationRecordDto | null;
+}
+
+export interface InvitationDispatchOverviewDto {
+  event_id: string;
+  is_finalized: boolean;
+  is_demo: boolean;
+  finalized_plan_version: number | null;
+  readiness: InvitationReadinessDto;
+  can_dispatch: boolean;
+  block_reason: string | null;
+  stats: {
+    total_guests_covered: number;
+    individual_invitations: number;
+    family_invitations: number;
+    pending_invitations: number;
+    affected_updates: number;
+    accepted_by_ses: number;
+    failed_invitations: number;
+    confirmed_deliveries: number;
+  };
+  recipients: InvitationRecipientDto[];
+  history: InvitationRecordDto[];
+}

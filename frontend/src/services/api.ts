@@ -5,6 +5,7 @@ import type {
   EventSummaryDto,
   GuestDto,
   GuestWritePayload,
+  InvitationDispatchOverviewDto,
   InvitationPreviewDto,
   InvitationReadinessDto,
   InvitationTemplateStateDto,
@@ -309,4 +310,43 @@ export const seatingApi = {
         body: JSON.stringify({ to_email: toEmail, ...(targetKey ? { target_key: targetKey } : {}) }),
       }
     ),
+
+  getInvitationDispatchOverview: (eventId: string) =>
+    apiRequest<InvitationDispatchOverviewDto>(`/events/${eventId}/invitations/recipients`),
+
+  dispatchInvitations: (
+    eventId: string,
+    payload: {
+      dispatch_mode: "PENDING_AND_AFFECTED" | "PENDING_ONLY" | "AFFECTED_ONLY" | "RETRY_FAILED";
+      confirm_dispatch: boolean;
+      target_keys?: string[];
+    },
+    idempotencyKey: string
+  ) =>
+    apiRequest<{
+      plan_version: number;
+      dispatch_mode: string;
+      accepted: number;
+      skipped: number;
+      failed: number;
+      results: Array<Record<string, unknown>>;
+      overview: InvitationDispatchOverviewDto;
+    }>(`/events/${eventId}/invitations/send`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    }),
+
+  retryFailedInvitations: (eventId: string, idempotencyKey: string) =>
+    apiRequest<{
+      plan_version: number;
+      accepted: number;
+      skipped: number;
+      failed: number;
+      overview: InvitationDispatchOverviewDto;
+    }>(`/events/${eventId}/invitations/retry`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({}),
+    }),
 };
