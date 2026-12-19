@@ -1,39 +1,94 @@
-@import "tailwindcss";
-@import "./tokens.css";
+@import 'tailwindcss';
+@import './tokens.css';
 
-@theme {
-  --color-canvas: var(--color-canvas);
-  --color-surface: var(--color-surface);
-  --color-surface-muted: var(--color-surface-muted);
-  --color-surface-sage: var(--color-surface-sage);
-  --color-ink: var(--color-text-primary);
-  --color-ink-secondary: var(--color-text-secondary);
-  --color-ink-muted: var(--color-text-muted);
-  --color-sage: var(--color-sage);
-  --color-sage-strong: var(--color-sage-strong);
-  --color-sage-soft: var(--color-sage-soft);
-  --color-line: var(--color-border);
-  --color-line-strong: var(--color-border-strong);
-  --font-sans: var(--font-sans);
-  --font-serif: var(--font-serif);
+@theme static {
+  --font-sans: 'Lato', sans-serif;
+  --font-display: 'Cormorant Garamond', Georgia, serif;
+  --font-ceremony: 'Cinzel', Georgia, serif;
+  --color-paper: #fff5e4;
+  --color-surface: #fffcf5;
+  --color-parchment: #f5ecd7;
+  --color-disabled: #ede8dd;
+  --color-ink: #30241f;
+  --color-muted: #76624e;
+  --color-line: #ddc99d;
+  --color-gold: #c5a15a;
+  --color-gold-light: #e8ce94;
+  --color-emerald: #164d3d;
+  --color-emerald-hover: #103c2f;
+  --color-emerald-selected: #306653;
+  --color-emerald-soft: #e5efe8;
+  --color-wine: #801f35;
+  --color-wine-hover: #641629;
+  --color-wine-soft: #f5e3e5;
+  --color-danger: #a52d3a;
+  --color-danger-soft: #fbe4e7;
+}
+
+@theme inline {
+  --color-primary: var(--theme-primary);
+  --color-primary-hover: var(--theme-primary-hover);
+  --color-primary-soft: var(--theme-primary-soft);
 }
 
 @layer base {
-  html,
+  :root {
+    --theme-primary: var(--color-emerald);
+    --theme-primary-hover: var(--color-emerald-hover);
+    --theme-primary-soft: var(--color-emerald-soft);
+    --focus-ring: var(--theme-primary);
+  }
+
+  [data-theme='ceremonial'] {
+    --color-sage: var(--color-wine);
+    --color-sage-strong: var(--color-wine);
+    --color-surface-sage: var(--color-wine-soft);
+    --color-sage-soft: #edd0d5;
+    --theme-primary: var(--color-wine);
+    --theme-primary-hover: var(--color-wine-hover);
+    --theme-primary-soft: var(--color-wine-soft);
+  }
+
+  [data-on-dark] {
+    --focus-ring: var(--color-gold-light);
+  }
+}
+
+@layer base {
+  body { background: var(--color-paper); color: var(--color-ink); font-size: 14px; }
+  button:not(:disabled) { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+html,
   body {
     background-color: var(--color-canvas);
     color: var(--color-text-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
-
-  *:focus-visible {
-    outline: 2px solid var(--color-sage-strong);
-    outline-offset: 2px;
-  }
-}
-
 .font-editorial {
+
   font-family: var(--font-serif);
 }
 

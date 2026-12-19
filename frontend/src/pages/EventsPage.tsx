@@ -1,3 +1,4 @@
+import { Rosette } from "@/components/art";
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Calendar, CheckCircle2, MapPin, Plus, Trash2, TriangleAlert, Users } from "lucide-react";
@@ -100,11 +101,12 @@ export function EventsPage({
           return (
             <Card
               key={ev.event_id}
-              className={`space-y-4 transition-colors ${
+              className={`relative overflow-hidden space-y-4 transition-colors ${
                 isCurrent ? "border-[var(--color-sage)] bg-[var(--color-surface)]" : ""
               }`}
             >
-              <div className="flex items-start justify-between gap-3">
+              <Rosette className="pointer-events-none absolute -top-12 -right-12 size-44 text-gold/25" />
+              <div className="relative flex items-start justify-between gap-3">
                 <div>
                   <h2 className="font-editorial text-xl font-semibold">{ev.name}</h2>
                   <p className="mt-1 text-xs text-[var(--color-text-secondary)] flex items-center gap-1.5">

@@ -1,3 +1,4 @@
+import { TableIcon } from "@/components/TableIcon";
 import { memo, useMemo, useState } from "react";
 import {
   DndContext,
@@ -134,7 +135,7 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
 
   const wcUsed = occupants.filter((g) => g.requires_wheelchair).length;
   const hasLocked = occupants.some((g) => g.is_locked);
-  const full = occupants.length >= table.capacity;
+
 
   return (
     <button
@@ -143,7 +144,7 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
       aria-label={`Select or move ${table.name}, ${occupants.length} of ${table.capacity} seats`}
       type="button"
       onClick={() => onSelect(table.table_id)}
-      className={`relative w-32 h-[132px] flex flex-col items-center p-2.5 rounded-[var(--radius-lg)] border transition-colors duration-150 cursor-grab active:cursor-grabbing text-center ${drag.isDragging ? "opacity-40" : ""} ${
+      className={`relative w-32 h-[132px] flex flex-col items-center px-2 py-1 rounded-[var(--radius-lg)] border transition-colors duration-150 cursor-grab active:cursor-grabbing text-center ${drag.isDragging ? "opacity-40" : ""} ${
         isOver
           ? "bg-[var(--color-surface-sage)] border-[var(--color-sage-strong)] ring-2 ring-[var(--color-sage)] scale-105 z-20"
           : isSelected
@@ -156,23 +157,8 @@ const DroppableTableCircle = memo(function DroppableTableCircle({
       <span className="absolute left-0 top-0 p-2 touch-none text-[var(--color-text-muted)]" title="Drag to reorder">
         <GripVertical className="h-4 w-4" />
       </span>
-      <div
-        className={`w-16 h-16 rounded-full border-2 flex flex-col items-center justify-center ${
-          !table.is_available
-            ? "border-[var(--color-danger-border)] bg-[var(--color-danger-bg)]"
-            : isSelected || isOver
-              ? "border-[var(--color-sage-strong)] bg-[var(--color-surface-sage)]"
-              : full
-                ? "border-[var(--color-sage)] bg-[var(--color-surface-muted)]"
-                : "border-[var(--color-border-strong)] bg-[var(--color-canvas)]"
-        }`}
-      >
-        <span title={table.table_id} className="max-w-[54px] truncate text-[10px] font-semibold text-[var(--color-text-muted)]">{table.table_id}</span>
-        <span className="text-xs font-bold tabular-nums text-[var(--color-text-primary)]">
-          {occupants.length}/{table.capacity}
-        </span>
-      </div>
-      <p className="mt-1.5 text-[11px] font-semibold truncate w-full">{table.name}</p>
+      <TableIcon table={table} occupied={occupants.length} selected={isSelected || isOver} />
+      <p className="mt-0.5 text-[11px] font-semibold truncate w-full">{table.name}</p>
       <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]">
         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)]">
           <Flame className="w-2.5 h-2.5 text-[var(--color-warning-text)]" />

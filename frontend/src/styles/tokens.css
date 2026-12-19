@@ -1,20 +1,15 @@
 :root {
-  /* Core Palette — Warm Ivory & Muted Sage */
-  --color-canvas: #F7F6F0;
-  --color-surface: #FFFFFF;
-  --color-surface-muted: #EFEFE8;
-  --color-surface-sage: #EDF1EC;
-
-  --color-text-primary: #29352D;
-  --color-text-secondary: #536157;
-  --color-text-muted: #6E7B71;
-
-  --color-sage: #657C68;
-  --color-sage-strong: #4F6553;
-  --color-sage-soft: #DCE4DB;
-
-  --color-border: #E3E6DE;
-  --color-border-strong: #CFD5C8;
+  --color-canvas: var(--color-paper);
+  --color-surface-muted: var(--color-parchment);
+  --color-surface-sage: var(--theme-primary-soft);
+  --color-text-primary: var(--color-ink);
+  --color-text-secondary: #624f3c;
+  --color-text-muted: var(--color-muted);
+  --color-sage: var(--theme-primary);
+  --color-sage-strong: var(--theme-primary);
+  --color-sage-soft: #c9dfcf;
+  --color-border: var(--color-line);
+  --color-border-strong: var(--color-gold);
 
   /* Semantic Status Colors (Restrained & Accessible) */
   --color-success-bg: #EBF3EC;
@@ -34,8 +29,7 @@
   --color-info-border: #C8D9E0;
 
   /* Typography */
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-serif: var(--font-display);
 
   /* Elevation */
   --shadow-subtle: 0 1px 2px rgba(41, 53, 45, 0.04);

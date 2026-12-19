@@ -1,3 +1,4 @@
+import { Rosette, Palace } from "@/components/art";
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
@@ -138,21 +139,17 @@ export function DashboardPage({
         transition={{ duration: 0.24, ease: "easeOut" }}
         className="max-w-4xl mx-auto space-y-6 py-4"
       >
-        <Card className="space-y-5 p-6 sm:p-8 bg-[var(--color-surface)]">
-          <div className="space-y-2 max-w-2xl">
-            <Badge tone="sage">Welcome</Badge>
-            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--color-text-primary)]">
-              Welcome, {cleanName}
-            </h1>
-            <p className="text-sm sm:text-base text-[var(--color-text-secondary)] leading-relaxed">
-              Shaadi Seating Solver helps you plan thoughtful, constraint-aware winter wedding seating
-              without spreadsheet guesswork—respecting accessibility clearance, warmth zones, family groups,
-              and separation rules cleanly.
-            </p>
+        <section data-theme="ceremonial" className="relative isolate overflow-hidden rounded-xl border border-gold bg-primary p-7 text-paper">
+          <div className="pointer-events-none absolute inset-2 rounded-lg border border-gold-light/35" />
+          <Palace className="pointer-events-none absolute right-0 bottom-0 hidden h-full w-auto md:block" />
+          <div className="relative space-y-3 md:max-w-[52%]">
+            <div className="text-xs font-black uppercase tracking-widest text-gold-light">✦ Your Wedding Planning Book</div>
+            <h1 className="font-display text-4xl font-bold">Welcome, {cleanName}</h1>
+            <p>Every guest deserves a perfect place. Create your first event to start planning.</p>
           </div>
-
-          <div className="pt-1">
+          <div className="relative pt-4">
             <Button
+              variant="secondary"
               size="lg"
               icon={<CalendarPlus className="w-4 h-4" />}
               onClick={onCreateFirstEvent}
@@ -160,7 +157,7 @@ export function DashboardPage({
               Create Your First Event
             </Button>
           </div>
-        </Card>
+        </section>
 
         <section aria-label="How Shaadi Seating Solver works" className="space-y-3">
           <h2 className="font-editorial text-lg font-semibold text-[var(--color-text-primary)] px-1">
@@ -189,11 +186,12 @@ export function DashboardPage({
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center gap-2 text-xs font-black tracking-[.18em] text-emerald uppercase">
+        <Rosette className="size-4" /> Wedding Workspace
+      </div>
       <SectionHeader
-        title={event.name}
-        subtitle={`${event.venue} · ${event.event_date} · Event v${event.event_version} · ${
-          event.accepted_plan_version ? `Finalized Plan v${event.accepted_plan_version}` : "No finalized plan yet"
-        }`}
+        title="Wedding Dashboard"
+        subtitle="A thoughtful overview of your wedding, guests, and seating."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {isFinalizedLocked ? (
@@ -247,6 +245,17 @@ export function DashboardPage({
           </div>
         }
       />
+
+      <section data-theme="ceremonial" className="relative isolate overflow-hidden rounded-xl border border-gold bg-primary px-5 py-6 text-paper sm:px-7">
+              <div className="pointer-events-none absolute inset-2 rounded-lg border border-gold-light/35"/><Rosette className="pointer-events-none absolute -top-32 right-[29%] size-[310px] text-gold-light/10"/>
+              <Palace className="pointer-events-none absolute right-0 bottom-0 hidden h-full w-auto sm:block"/>
+        <div className="relative z-10 sm:max-w-[59%]">
+          <div className="mb-2 tracking-[.18em] text-xs font-black uppercase text-gold-light">✦ Current Wedding Event</div>
+          <h2 className="font-display text-4xl leading-none font-bold lg:text-[42px]">{event.name}</h2>
+          <p className="mt-3">{event.event_date} · {event.venue}</p>
+          <p className="mt-2 text-gold-light">Event v{event.event_version} · {event.accepted_plan_version ? `Finalized Plan v${event.accepted_plan_version}` : "No finalized plan yet"}</p>
+        </div>
+      </section>
 
       {isFinalizedLocked ? (
         <Card className="bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-xs text-[var(--color-success-text)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">

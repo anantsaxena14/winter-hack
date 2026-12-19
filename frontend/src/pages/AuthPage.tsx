@@ -1,3 +1,4 @@
+import { Brand, Rosette, Palace } from "@/components/art";
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
@@ -266,17 +267,19 @@ export function AuthPage({
   };
 
   return (
-    <div className="w-full max-w-md mx-auto py-4 sm:py-8">
-      <Card className="p-5 sm:p-8 space-y-6">
+    <div className={mode === "profile" ? "mx-auto max-w-lg" : "grid min-h-dvh lg:grid-cols-2"}>
+      {mode !== "profile" && (<div data-theme="ceremonial" className="relative isolate flex min-h-[270px] flex-col items-center justify-center overflow-hidden bg-primary p-6 text-center text-paper lg:min-h-dvh lg:justify-start lg:pt-16"><div className="pointer-events-none absolute inset-3 rounded-xl border border-gold-light/50"/><Rosette className="pointer-events-none absolute -top-16 -left-16 size-72 text-gold/25"/><Brand/><Palace className="pointer-events-none absolute bottom-0 left-1/2 hidden w-[95%] max-w-[720px] -translate-x-1/2 lg:block"/><h1 className="relative mt-6 max-w-lg font-display text-5xl leading-none font-bold lg:mt-12 lg:text-6xl">Every guest deserves a perfect place.</h1><p className="relative mt-3 lg:text-lg">Celebrate togetherness while we simplify the details.</p></div>)}
+      <div className="grid place-items-center px-4 py-6 sm:p-10">
+      <Card className="w-full max-w-md p-5 sm:p-8 space-y-6">
         <div className="space-y-2">
           <Badge tone={firebaseReady ? "success" : "sage"} icon={<ShieldCheck className="w-3.5 h-3.5" />}>
-            {firebaseReady ? "Firebase Authentication" : "Local Development Auth Mode"}
+            {firebaseReady ? "Organizer Workspace" : "Local Development Auth Mode"}
           </Badge>
-          <h1 className="font-editorial text-2xl font-semibold">
+          <h1 className="font-display text-4xl leading-none font-bold">
             {mode === "profile"
               ? "Organizer Profile"
               : mode === "login"
-                ? "Organizer Sign In"
+                ? "Welcome to Shaadi"
                 : mode === "register"
                   ? "Google-Verified Registration"
                   : mode === "create-password"
@@ -776,6 +779,7 @@ export function AuthPage({
           </div>
         )}
       </Card>
+      </div>
     </div>
   );
 }

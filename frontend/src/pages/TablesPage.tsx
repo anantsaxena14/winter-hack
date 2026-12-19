@@ -1,3 +1,4 @@
+import { TableIcon } from "@/components/TableIcon";
 import { useState } from "react";
 import { Accessibility, Crown, Flame, Plus, Trash2, Wind } from "lucide-react";
 import { Badge, Button, Card, Modal, SectionHeader } from "@/components/Primitives";
@@ -116,8 +117,9 @@ export function TablesPage({
           const occ = occByTable[t.table_id] || 0;
           return (
             <Card key={t.table_id} className="space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <TableIcon table={t} occupied={occ} />
+                <div className="min-w-0 flex-1 break-words">
                   <h2 className="font-semibold text-[var(--color-text-primary)]">{t.name}</h2>
                   <p className="text-xs text-[var(--color-text-secondary)]">
                     {t.table_id} · {t.zone}

@@ -251,7 +251,7 @@ export function InvitationsPage({
 
   if (loadingOverview || loadingTemplate) {
     return (
-      <div className="space-y-6">
+      <div data-theme="ceremonial" className="space-y-6">
         <SectionHeader title="Invitations & Amazon SES Dispatch" subtitle="Loading recipients, templates, and SES history..." />
         <TableListSkeleton rows={6} />
       </div>
@@ -272,7 +272,7 @@ export function InvitationsPage({
       : stats?.pending_invitations ?? 0;
 
   return (
-    <div className="space-y-6">
+    <div data-theme="ceremonial" className="space-y-6">
       <SectionHeader
         title="Invitations & Amazon SES Dispatch"
         subtitle="Preview recipients, manage family representatives, and explicitly dispatch finalized seating invitations."

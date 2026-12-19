@@ -180,7 +180,7 @@ export function SectionHeader({ title, subtitle, actions }: SectionHeaderProps) 
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between pb-5 border-b border-[var(--color-border)]">
       <div>
-        <h1 className="font-editorial text-2xl font-semibold text-[var(--color-text-primary)] tracking-tight">
+        <h1 className="font-display text-4xl sm:text-[43px] font-bold leading-none text-[var(--color-text-primary)] tracking-tight">
           {title}
         </h1>
         {subtitle ? (
