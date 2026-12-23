@@ -1,26 +1,79 @@
 # Shaadi Seating Solver
 
-**Team:** IV Bits
+**Team:** IV Bits  
 **Event:** WeMakeDevs Winter Hacks (in collaboration with AWS Builder Center)
 
-Constraint-aware, optimized, explainable, and disruption-minimizing seating allocation platform for large Indian winter weddings (~400 guests), powered by **Google OR-Tools CP-SAT**, **React + TypeScript**, and **AWS Serverless** (Amplify, Cognito, API Gateway, Lambda, Step Functions, DynamoDB, CloudWatch).
+Shaadi Seating Solver is a constraint-aware, optimized, explainable, and disruption-minimizing seating allocation platform designed for large Indian weddings (approximately 400 guests).
+
+The project uses **Google OR-Tools CP-SAT**, **React + TypeScript**, and **AWS Serverless** services to simplify and optimize wedding seating arrangements.
 
 ---
+
+## Live Demo
+
+**Live Application:** https://main.d1qb2aqi9nou91.amplifyapp.com/
+
+### Demo Login Credentials
+
+Select the **Email & Password** sign-in option.
+
+| Field | Demo Credentials |
+|---|---|
+| Email | `judge.demo@shaadiseating.example` |
+| Password | `khz7%%u9M@HQkgg^` |
+
+*These credentials are intended for accessing the project demonstration.*
+
+---
+
+## Project Demo
+
+[Watch the Project Demo on YouTube](https://youtu.be/W1ASD8umBi0)
 
 ## Repository Structure
 
 ```text
 ├── frontend/          # React + TypeScript + Vite + Tailwind CSS UI
 ├── backend/           # AWS Lambda API handlers, Pydantic models, DynamoDB repositories
-├── solver/            # Pure Python OR-Tools CP-SAT engine (decoupled from AWS)
+├── solver/            # Pure Python OR-Tools CP-SAT engine
 ├── infrastructure/    # AWS SAM template & Step Functions workflows
 ├── tests/             # Unit, integration, edge-case matrix, and benchmark suites
-├── datasets/          # Synthetic winter wedding datasets (feasible & infeasible)
+├── datasets/          # Synthetic winter wedding datasets
 ├── scripts/           # Helper and benchmark scripts
 ├── docs/              # DynamoDB access patterns & API contracts
 ├── ARCHITECTURE.md    # End-to-end system architecture
-└── PROGRESS.md        # Live phase-by-phase progress & test log
+└── PROGRESS.md        # Phase-by-phase progress & test log
 ```
+
+---
+
+## Technologies Used
+
+### Frontend
+- React
+- TypeScript
+- Vite
+- Tailwind CSS
+
+### Backend & Optimization
+- Python
+- Google OR-Tools CP-SAT
+- AWS Lambda
+- Amazon DynamoDB
+- AWS Step Functions
+- Amazon API Gateway
+- Amazon Cognito
+
+### AWS Services
+- AWS Amplify
+- AWS Lambda
+- Amazon DynamoDB
+- AWS Step Functions
+- Amazon S3
+- Amazon SES
+- Amazon CloudWatch
+- Amazon API Gateway
+- Amazon Cognito
 
 ---
 
@@ -38,7 +91,7 @@ Constraint-aware, optimized, explainable, and disruption-minimizing seating allo
 
 ### 1. Python Environment (Solver & Backend)
 
-Requires Python `3.12`:
+Requires Python `3.12`.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -49,7 +102,7 @@ pytest
 
 ### 2. Frontend (React + Vite)
 
-Requires Node.js `>=20`:
+Requires Node.js `>=20`.
 
 ```powershell
 cd frontend
@@ -77,3 +130,24 @@ aws sts get-caller-identity --profile shaadi-project --region ap-southeast-2
 Open the fresh sign-in link in the browser profile that has the shared project console session. Paste the verification code into the PowerShell prompt that started the login.
 
 Before deploying, confirm that the `Account` in the CLI output matches the account shown in the **New Project** console. Confirm that the `Arn` identifies the IAM user or role authorized to deploy.
+
+---
+
+## Certificate
+
+[View Certificate of Participation](https://www.wemakedevs.org/certificates/YVX42RNEBP)
+
+---
+
+## Team IV Bits
+
+- Anant Saxena
+- Vyakhya Sharma
+- Lavansh Gupta
+- Komal Gangwar
+
+---
+
+## Acknowledgements
+
+Thanks to **WeMakeDevs** for organizing Winter Hacks and providing us with the opportunity to explore new technologies, experiment with cloud services, and build a project as a team.
