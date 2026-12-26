@@ -136,6 +136,7 @@ Before deploying, confirm that the `Account` in the CLI output matches the accou
 ## Certificate
 
 [View Certificate of Participation](https://www.wemakedevs.org/certificates/YVX42RNEBP)
+<br>
 [View Vyakhya's Certificate of Participation](https://www.wemakedevs.org/certificates/73E8HD5EQ2)
 
 ---
